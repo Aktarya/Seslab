@@ -1,0 +1,236 @@
+# @cd-meta {"inputs":["none","text"],"interactive":false,"default_button":"Ses Uret","input_hint":"Ornek: merhaba | f0=140 | hiz=1.0 | VO=0.5 | HY=-4.0"}
+name: VTL Anatomik Ses Sentezleyici
+
+on:
+  workflow_dispatch:
+    inputs:
+      user_input:
+        description: 'Metin ve istege bagli parametreler (orn: merhaba | f0=140 | VO=0.5)'
+        required: false
+        default: ''
+      mode:
+        description: 'Calisma modu (once veya cyclic)'
+        required: false
+        default: 'once'
+      run_tag:
+        description: 'Uygulama eslesme etiketi'
+        required: false
+        default: ''
+
+jobs:
+  execute-command:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Bagimliliklari kur
+        run: pip install -q vocaltractlab-cython matplotlib
+
+      - name: VTL ile ses ve analiz uret
+        env:
+          USER_INPUT: ${{ github.event.inputs.user_input }}
+          RUN_MODE: ${{ github.event.inputs.mode }}
+          RUN_TAG: ${{ github.event.inputs.run_tag }}
+        run: |
+          mkdir -p out_bundle work_vtl
+          python3 - << 'PYEOF'
+          import os, json, datetime, wave
+          import numpy as np
+          import matplotlib
+          matplotlib.use("Agg")
+          import matplotlib.pyplot as plt
+          import vocaltractlab_cython as vtl
+
+          now_tr = (datetime.datetime.utcnow() + datetime.timedelta(hours=3)).strftime("%H:%M:%S")
+          raw_in = os.environ.get("USER_INPUT", "").strip()
+
+          # Girdi ayristirma: "merhaba | f0=180 | hiz=1.0 | VO=0.5 | HY=-4.0"
+          parts = [p.strip() for p in raw_in.split("|") if p.strip()] if raw_in else []
+          text_part = "merhaba"
+          opts = {}
+          if parts:
+              if "=" not in parts[0]:
+                  text_part = parts[0]
+                  opt_parts = parts[1:]
+              else:
+                  opt_parts = parts
+              for kv in opt_parts:
+                  if "=" in kv:
+                      k, v = kv.split("=", 1)
+                      opts[k.strip()] = v.strip()
+
+          hiz = max(0.3, min(2.5, float(opts.get("hiz", opts.get("speed", "1.0")))))
+          target_f0 = float(opts.get("f0", opts.get("F0", "120")))
+
+          # Turkce harfleri VTL SAMPA fonemlerine esle
+          TR_MAP = {
+              "a": ("a", 0.115), "e": ("E", 0.105), "ı": ("@", 0.095),
+              "i": ("i", 0.105), "o": ("o", 0.115), "ö": ("2", 0.110),
+              "u": ("u", 0.115), "ü": ("y", 0.110),
+              "b": ("b", 0.070), "c": ("Z", 0.080), "ç": ("S", 0.085),
+              "d": ("d", 0.070), "f": ("f", 0.090), "g": ("g", 0.075),
+              "ğ": ("@", 0.060), "h": ("h", 0.080), "j": ("Z", 0.085),
+              "k": ("k", 0.080), "l": ("l", 0.075), "m": ("m", 0.085),
+              "n": ("n", 0.080), "p": ("p", 0.080), "r": ("r", 0.070),
+              "s": ("s", 0.095), "ş": ("S", 0.095), "t": ("t", 0.080),
+              "v": ("v", 0.080), "y": ("j", 0.075), "z": ("z", 0.085),
+              " ": ("", 0.110), ",": ("", 0.180), ".": ("", 0.240),
+          }
+
+          lower_txt = text_part.replace("I", "ı").replace("İ", "i").lower()
+          seq = [("", 0.08)]
+          mapped_phones = []
+          for ch in lower_txt:
+              if ch in TR_MAP:
+                  ph, dur = TR_MAP[ch]
+                  seq.append((ph, dur / hiz))
+                  if ph:
+                      mapped_phones.append(ph)
+          seq.append(("", 0.10))
+
+          seg_path = "work_vtl/input.seg"
+          ges_path = "work_vtl/input.ges"
+          mot_path = "work_vtl/motor_raw.txt"
+          mot_mod_path = "out_bundle/motor_series.txt"
+          wav_path = "out_bundle/vtl_ses.wav"
+          png_path = "out_bundle/vtl_analiz.png"
+
+          with open(seg_path, "w", encoding="utf-8") as f:
+              for ph, dur in seq:
+                  f.write(f"name = {ph}; duration_s = {dur:.4f};\n")
+
+          vtl.phoneme_file_to_gesture_file(seg_path, ges_path)
+          vtl.gesture_file_to_motor_file(ges_path, mot_path)
+
+          # Motor serisini oku, F0 ve kullanicinin ozel 30-parametre gecersiz kilmalarini uygula
+          t_info = vtl.get_param_info("tract")
+          g_info = vtl.get_param_info("glottis")
+          t_names = [p["name"] for p in t_info]
+          g_names = [p["name"] for p in g_info]
+
+          with open(mot_path, "r", encoding="utf-8") as f:
+              lines = f.readlines()
+
+          header_lines = []
+          data_lines = []
+          for ln in lines:
+              s = ln.strip()
+              if not s or s.startswith("#"):
+                  header_lines.append(ln)
+              else:
+                  data_lines.append(s)
+
+          model_name = data_lines[0]
+          n_states = int(data_lines[1])
+          glottis_mat = []
+          tract_mat = []
+          idx = 2
+          for _ in range(n_states):
+              g_vals = [float(x) for x in data_lines[idx].split()]
+              t_vals = [float(x) for x in data_lines[idx + 1].split()]
+              idx += 2
+              glottis_mat.append(g_vals)
+              tract_mat.append(t_vals)
+
+          glottis_arr = np.array(glottis_mat, dtype=float)
+          tract_arr = np.array(tract_mat, dtype=float)
+
+          # Ortalama F0 olcekleme (dogal tonlama egrisini koruyarak hedef F0'a tasir)
+          base_f0_mean = float(np.mean(glottis_arr[:, 0])) if len(glottis_arr) else 120.0
+          if base_f0_mean > 0:
+              glottis_arr[:, 0] = np.clip(glottis_arr[:, 0] * (target_f0 / base_f0_mean), 40.0, 600.0)
+
+          applied_overrides = []
+          for k, v in opts.items():
+              ku = k.upper()
+              if ku in ("F0",):
+                  continue
+              if ku in g_names:
+                  ci = g_names.index(ku)
+                  val = float(v)
+                  glottis_arr[:, ci] = np.clip(val, float(g_info[ci]["min"]), float(g_info[ci]["max"]))
+                  applied_overrides.append(f"{ku}={val}")
+              elif ku in t_names:
+                  ci = t_names.index(ku)
+                  val = float(v)
+                  tract_arr[:, ci] = np.clip(val, float(t_info[ci]["min"]), float(t_info[ci]["max"]))
+                  applied_overrides.append(f"{ku}={val}")
+
+          with open(mot_mod_path, "w", encoding="utf-8") as f:
+              for hl in header_lines:
+                  f.write(hl)
+              f.write(f"{model_name}\n{n_states}\n")
+              for i in range(n_states):
+                  f.write(" ".join(f"{x:.5g}" for x in glottis_arr[i]) + "\n")
+                  f.write(" ".join(f"{x:.5g}" for x in tract_arr[i]) + "\n")
+
+          vtl.motor_file_to_audio_file(mot_mod_path, wav_path)
+
+          # WAV oku ve grafik ciz
+          with wave.open(wav_path, "rb") as wf:
+              sr = wf.getframerate()
+              frames = wf.readframes(wf.getnframes())
+              audio = np.frombuffer(frames, dtype=np.int16).astype(np.float32) / 32768.0
+
+          dur_sec = len(audio) / float(sr)
+          t_audio = np.linspace(0, dur_sec, len(audio))
+          t_state = np.linspace(0, dur_sec, n_states)
+
+          fig, axes = plt.subplots(3, 1, figsize=(9, 8.5), sharex=True)
+          fig.patch.set_facecolor("#11161d")
+          for ax in axes:
+              ax.set_facecolor("#161d26")
+              ax.tick_params(colors="#d0d7de", labelsize=9)
+              for sp in ax.spines.values():
+                  sp.set_color("#30363d")
+
+          axes[0].plot(t_audio, audio, color="#58a6ff", linewidth=0.7)
+          axes[0].set_ylabel("Genlik", color="#e6edf3")
+          axes[0].set_title(f"VTL 2.4.2 Sentez: '{text_part}' ({dur_sec:.2f} sn, F0~{target_f0:.0f} Hz)", color="#ffffff", fontsize=11, fontweight="bold")
+
+          axes[1].plot(t_state, glottis_arr[:, 0], color="#f78166", label="F0 (Hz)")
+          ax1b = axes[1].twinx()
+          ax1b.plot(t_state, glottis_arr[:, 1] / 1000.0, color="#3fb950", linestyle="--", label="Akciger Basinci (kPa)")
+          ax1b.tick_params(colors="#3fb950", labelsize=9)
+          axes[1].set_ylabel("F0 (Hz)", color="#f78166")
+          ax1b.set_ylabel("Basinc (kPa)", color="#3fb950")
+          axes[1].legend(loc="upper left", facecolor="#161d26", edgecolor="#30363d", labelcolor="#e6edf3", fontsize=8)
+          ax1b.legend(loc="upper right", facecolor="#161d26", edgecolor="#30363d", labelcolor="#e6edf3", fontsize=8)
+
+          axes[2].plot(t_state, tract_arr[:, t_names.index("JA")], label="JA (Cene Acisi)", color="#d2a8ff")
+          axes[2].plot(t_state, tract_arr[:, t_names.index("TCX")], label="TCX (Dil Yatay)", color="#79c0ff")
+          axes[2].plot(t_state, tract_arr[:, t_names.index("TCY")], label="TCY (Dil Dikey)", color="#ffa657")
+          axes[2].plot(t_state, tract_arr[:, t_names.index("LP")], label="LP (Dudak)", color="#ff7b72")
+          axes[2].set_ylabel("Trakt Degerleri", color="#e6edf3")
+          axes[2].set_xlabel("Zaman (saniye)", color="#e6edf3")
+          axes[2].legend(loc="upper right", ncol=2, facecolor="#161d26", edgecolor="#30363d", labelcolor="#e6edf3", fontsize=8)
+
+          plt.tight_layout()
+          plt.savefig(png_path, dpi=140, facecolor=fig.get_facecolor())
+          plt.close(fig)
+
+          result = {
+              "status": "ok",
+              "title": f"VTL Sentez Hazir: {text_part}",
+              "summary": f"{dur_sec:.2f} sn ses uretildi ({n_states} kare, F0~{target_f0:.0f} Hz). WAV dosyasi indirildi, grafik asagida.",
+              "details": {
+                  "Metin": text_part,
+                  "Fonem Dizisi": " ".join(mapped_phones) or "(bos)",
+                  "Hedef F0": f"{target_f0:.0f} Hz",
+                  "Hiz Carpani": f"{hiz}x",
+                  "Ozel Parametreler": ", ".join(applied_overrides) if applied_overrides else "(yok)",
+                  "Sure / Kare": f"{dur_sec:.2f} sn / {n_states} adim (2.5 ms)",
+                  "WAV Boyutu": f"{os.path.getsize(wav_path) / 1024:.1f} KB"
+              },
+              "notify": True,
+              "notify_message": f"VTL sesi hazir: {text_part} ({dur_sec:.2f} sn)",
+              "timestamp": f"{now_tr} (TR)"
+          }
+          with open("out_bundle/result.json", "w", encoding="utf-8") as f:
+              json.dump(result, f, ensure_ascii=False, indent=2)
+          PYEOF
+
+      - name: Sonucu yukle
+        uses: actions/upload-artifact@v4
+        with:
+          name: command-result
+          path: out_bundle/
+          retention-days: 1
