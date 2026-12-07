@@ -1,0 +1,405 @@
+# @cd-meta {"inputs":["none","text"],"interactive":false,"default_button":"Veri Fabrikasi Baslat","input_hint":"Ornek: minutes=50 (veya hizli test icin minutes=5)"}
+name: Adim 2 - 50 Dakikalik VTL Veri Fabrikasi
+
+permissions:
+  contents: write
+
+on:
+  workflow_dispatch:
+    inputs:
+      user_input:
+        description: 'Hedef sure dakika cinsinden (orn: minutes=50 veya minutes=5)'
+        required: false
+        default: ''
+      mode:
+        description: 'Calisma modu'
+        required: false
+        default: 'once'
+      run_tag:
+        description: 'Eslesme etiketi'
+        required: false
+        default: ''
+
+jobs:
+  execute-command:
+    runs-on: ubuntu-latest
+    timeout-minutes: 300
+    steps:
+      - name: Depoyu cek
+        uses: actions/checkout@v4
+
+      - name: Python 3.11 kur
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+
+      - name: Bagimliliklari kur (Hizli CPU)
+        run: |
+          pip install -q torch torchaudio --index-url https://download.pytorch.org/whl/cpu
+          pip install -q vocaltractlab-cython tensortract2 soundfile scipy matplotlib
+
+      - name: Veri fabrikasini calistir ve Release'e yukle
+        env:
+          USER_INPUT: ${{ github.event.inputs.user_input }}
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GITHUB_REPOSITORY: ${{ github.repository }}
+        run: |
+          mkdir -p out_bundle results work_ds/clips
+          python3 - << 'PYEOF'
+          import os, io, sys, json, time, shutil, tarfile, wave, subprocess, datetime, traceback, urllib.request, urllib.error
+          import numpy as np
+          import soundfile as sf
+          from scipy.signal import resample_poly
+          import matplotlib
+          matplotlib.use("Agg")
+          import matplotlib.pyplot as plt
+          import torch, torchaudio
+
+          # torchaudio.load -> soundfile yamasi (torchcodec olmadan)
+          def _sf_load(path, *args, **kwargs):
+              data, sr_l = sf.read(str(path), dtype="float32")
+              if data.ndim == 1:
+                  data = data[None, :]
+              else:
+                  data = data.T
+              return torch.from_numpy(data.copy()), int(sr_l)
+          torchaudio.load = _sf_load
+
+          import vocaltractlab_cython as vtl
+          from tensortract2 import TensorTract2
+
+          t0 = time.perf_counter()
+          raw_in = os.environ.get("USER_INPUT", "").strip()
+          gh_token = os.environ["GITHUB_TOKEN"]
+          repo = os.environ["GITHUB_REPOSITORY"]
+
+          target_minutes = 50.0
+          for part in raw_in.replace("|", " ").split():
+              if part.lower().startswith("minutes=") or part.lower().startswith("dk="):
+                  try:
+                      target_minutes = max(1.0, min(180.0, float(part.split("=", 1)[1])))
+                  except Exception:
+                      pass
+          target_sec = target_minutes * 60.0
+
+          def save_error(title, msg):
+              now_tr = (datetime.datetime.now(datetime.timezone.utc) + datetime.timedelta(hours=3)).strftime("%H:%M:%S")
+              out = {
+                  "status": "error",
+                  "title": title,
+                  "summary": str(msg)[:450],
+                  "details": {"Hedef Sure": f"{target_minutes:g} dk"},
+                  "notify": True,
+                  "timestamp": f"{now_tr} (TR)"
+              }
+              with open("out_bundle/result.json", "w", encoding="utf-8") as f:
+                  json.dump(out, f, ensure_ascii=False, indent=2)
+
+          def gh_api(method, path, data=None, extra=None):
+              h = {
+                  "Authorization": f"Bearer {gh_token}",
+                  "Accept": "application/vnd.github+json",
+                  "User-Agent": "Seslab-Step2"
+              }
+              if extra:
+                  h.update(extra)
+              url = path if path.startswith("http") else f"https://api.github.com/repos/{repo}{path}"
+              req = urllib.request.Request(url, data=data, headers=h, method=method)
+              with urllib.request.urlopen(req, timeout=300) as r:
+                  return r.read()
+
+          try:
+              # 1) Adim 1'de optimize edilen antalia_opt.speaker dosyasini aktif et
+              opt_spk = os.path.abspath("results/antalia_opt.speaker")
+              if os.path.isfile(opt_spk):
+                  shutil.copyfile(opt_spk, vtl.DEFAULT_SPEAKER_PATH)
+                  used_speaker = "results/antalia_opt.speaker"
+              else:
+                  used_speaker = "JD3 (varsayilan)"
+
+              # VTL motor baslik sablonu ve parametre bilgileri
+              vtl_header = (
+                  "# Motor series generated for VocalTractLab\n"
+                  "# Glottis + Vocal tract control parameters\n"
+                  "# Step size: 110 samples (~2.5 ms at 44100 Hz)\n"
+                  "# Line 1: 11 glottis params\n"
+                  "# Line 2: 19 tract params\n"
+                  "#\n"
+              )
+              sr_vtl_internal = float(vtl.get_constants()["sr_internal"])
+              t_info = vtl.get_param_info("tract")
+              g_info = vtl.get_param_info("glottis")
+              g_aliases = {
+                  "F0": ["f0", "fundamental_frequency"],
+                  "PR": ["pr", "pressure", "lung_pressure"],
+                  "XB": ["xb", "x_bottom", "lower_displacement"],
+                  "XT": ["xt", "x_top", "upper_displacement"],
+                  "CA": ["ca", "chink_area"],
+                  "PL": ["pl", "lag", "phase_lag"],
+                  "RA": ["ra", "rel_amp", "relative_amplitude"],
+                  "DP": ["dp", "double_pulsing"],
+                  "PS": ["ps", "pulse_skewness"],
+                  "FL": ["fl", "flutter"],
+                  "AS": ["as", "aspiration_strength"],
+              }
+
+              def motor_df_to_arrays(motor_obj, n_frames_target=None):
+                  df = motor_obj.series
+                  cols_lower = {c.lower(): c for c in df.columns}
+                  sr_m = float(getattr(motor_obj, "sr", 400.9090909))
+                  n_in = len(df)
+                  n_out = n_frames_target if n_frames_target else (
+                      max(10, int(round(n_in * (sr_vtl_internal / sr_m)))) if abs(sr_m - sr_vtl_internal) > 5.0 else n_in
+                  )
+                  x_old = np.linspace(0.0, 1.0, n_in)
+                  x_new = np.linspace(0.0, 1.0, n_out)
+
+                  def get_col(name, default_val, lo, hi, aliases=None):
+                      for key in [name.lower()] + (aliases or []):
+                          if key in cols_lower:
+                              vals = df[cols_lower[key]].to_numpy(dtype=float)
+                              if n_out != n_in:
+                                  vals = np.interp(x_new, x_old, vals)
+                              return np.clip(vals, lo, hi)
+                      return np.full(n_out, float(default_val), dtype=float)
+
+                  g_mat = np.stack([get_col(p["name"], p["standard"], float(p["min"]), float(p["max"]), g_aliases.get(p["name"])) for p in g_info], axis=1)
+                  t_mat = np.stack([get_col(p["name"], p["standard"], float(p["min"]), float(p["max"])) for p in t_info], axis=1)
+                  return g_mat, t_mat
+
+              def load_wav_24k(path):
+                  with wave.open(path, "rb") as wf:
+                      sr_w = wf.getframerate()
+                      n_ch = wf.getnchannels()
+                      raw = wf.readframes(wf.getnframes())
+                  arr = np.frombuffer(raw, dtype=np.int16).astype(np.float32) / 32768.0
+                  if n_ch > 1:
+                      arr = arr.reshape(-1, n_ch).mean(axis=1)
+                  if sr_w == 44100:
+                      arr = resample_poly(arr, 80, 147).astype(np.float32)
+                  elif sr_w != 24000:
+                      x_o = np.linspace(0, 1, len(arr))
+                      x_n = np.linspace(0, 1, int(round(len(arr) * 24000.0 / sr_w)))
+                      arr = np.interp(x_n, x_o, arr).astype(np.float32)
+                  return arr
+
+              # 2) metadata.jsonl indir
+              hf_base = "https://huggingface.co/datasets/cloud0day3/antalia-voice-corpus/resolve/main"
+              meta_req = urllib.request.Request(f"{hf_base}/metadata.jsonl", headers={"User-Agent": "Seslab-Step2"})
+              with urllib.request.urlopen(meta_req, timeout=60) as r:
+                  meta_rows = [json.loads(ln) for ln in r.read().decode("utf-8", errors="replace").splitlines() if ln.strip()]
+
+              tt2 = TensorTract2()
+              sr_target = 24000
+              hop_length = 256  # 24000 / 256 = 93.75 Hz (Adim 3 HiFi-GAN ile birebir uyumlu)
+
+              manifest = []
+              acc_sec = 0.0
+              failed_count = 0
+              clip_durs = []
+
+              for idx, row in enumerate(meta_rows):
+                  if acc_sec >= target_sec:
+                      break
+                  wav_rel = row.get("file_name", "")
+                  if not wav_rel:
+                      continue
+                  tmp_real = f"work_ds/tmp_real_{idx}.wav"
+                  tmp_mot = f"work_ds/tmp_mot_{idx}.txt"
+                  tmp_vtl = f"work_ds/tmp_vtl_{idx}.wav"
+                  try:
+                      wreq = urllib.request.Request(f"{hf_base}/{wav_rel}", headers={"User-Agent": "Seslab-Step2"})
+                      with urllib.request.urlopen(wreq, timeout=45) as wr:
+                          arr, sr_in = sf.read(io.BytesIO(wr.read()), dtype="float32")
+                      if arr.ndim > 1:
+                          arr = np.mean(arr, axis=1)
+                      if int(sr_in) != sr_target:
+                          x_o = np.linspace(0, 1, len(arr))
+                          x_n = np.linspace(0, 1, int(round(len(arr) * sr_target / float(sr_in))))
+                          arr = np.interp(x_n, x_o, arr).astype(np.float32)
+                      dur = len(arr) / float(sr_target)
+                      if dur < 1.5 or dur > 18.0:
+                          continue
+                      arr = arr / (np.max(np.abs(arr)) + 1e-6) * 0.95
+                      sf.write(tmp_real, arr, sr_target)
+
+                      # TensorTract2 -> 30 dinamik VTL parametresi
+                      m_list = tt2.speech_to_motor(tmp_real)
+                      m_obj = m_list[0] if isinstance(m_list, list) else m_list
+                      g_mat, t_mat = motor_df_to_arrays(m_obj)
+
+                      with open(tmp_mot, "w", encoding="utf-8") as mf:
+                          mf.write(vtl_header)
+                          mf.write("Geometric glottis\n")
+                          mf.write(f"{len(g_mat)}\n")
+                          for i in range(len(g_mat)):
+                              mf.write(" ".join(f"{v:.5g}" for v in g_mat[i]) + "\n")
+                              mf.write(" ".join(f"{v:.5g}" for v in t_mat[i]) + "\n")
+
+                      # Izole subprocess ile optimize speaker uzerinden VTL sentezi
+                      cmd = f"import vocaltractlab_cython as vtl; vtl.motor_file_to_audio_file({json.dumps(tmp_mot)}, {json.dumps(tmp_vtl)})"
+                      subprocess.run([sys.executable, "-c", cmd], check=True, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=60)
+
+                      vtl_24k = load_wav_24k(tmp_vtl)
+                      vtl_24k = vtl_24k / (np.max(np.abs(vtl_24k)) + 1e-6) * 0.95
+
+                      L = min(len(arr), len(vtl_24k))
+                      if L < sr_target:
+                          continue
+                      real_cut = arr[:L]
+                      vtl_cut = vtl_24k[:L]
+                      n_mel_frames = L // hop_length
+
+                      # 30 parametreyi tam HiFi-GAN kare sayisina (n_mel_frames) hizala
+                      g_aligned, t_aligned = motor_df_to_arrays(m_obj, n_frames_target=n_mel_frames)
+                      motor30 = np.concatenate([t_aligned, g_aligned], axis=1).astype(np.float16)
+
+                      clip_name = f"clip_{len(manifest):04d}.npz"
+                      np.savez_compressed(
+                          os.path.join("work_ds/clips", clip_name),
+                          real_int16=np.clip(real_cut * 32767.0, -32768, 32767).astype(np.int16),
+                          vtl_int16=np.clip(vtl_cut * 32767.0, -32768, 32767).astype(np.int16),
+                          motor30_f16=motor30
+                      )
+                      clip_sec = L / float(sr_target)
+                      acc_sec += clip_sec
+                      clip_durs.append(clip_sec)
+                      manifest.append({
+                          "file": clip_name,
+                          "source": wav_rel,
+                          "duration_sec": round(clip_sec, 3),
+                          "samples": int(L),
+                          "frames": int(n_mel_frames)
+                      })
+                      if len(manifest) % 20 == 0:
+                          print(f"Ilerleme: {len(manifest)} klip | {acc_sec/60.0:.1f} / {target_minutes:.1f} dk", flush=True)
+                  except Exception:
+                      failed_count += 1
+                  finally:
+                      for fp in (tmp_real, tmp_mot, tmp_vtl):
+                          if os.path.exists(fp):
+                              os.remove(fp)
+
+              if not manifest:
+                  raise RuntimeError("Hicbir klip basariyla islenemedi.")
+
+              with open("work_ds/manifest.json", "w", encoding="utf-8") as f:
+                  json.dump({
+                      "dataset": "cloud0day3/antalia-voice-corpus",
+                      "speaker_file": used_speaker,
+                      "sample_rate": sr_target,
+                      "hop_length": hop_length,
+                      "total_clips": len(manifest),
+                      "total_minutes": round(acc_sec / 60.0, 2),
+                      "clips": manifest
+                  }, f, ensure_ascii=False, indent=2)
+
+              # 3) Paketi tar.gz yap ve GitHub Release (dataset-v1) altina yukle
+              tag_name = "dataset-v1"
+              asset_name = f"seslab_vtl_dataset_{int(round(acc_sec/60.0))}m.tar.gz"
+              tar_path = os.path.join("work_ds", asset_name)
+              with tarfile.open(tar_path, "w:gz") as tf:
+                  tf.add("work_ds/manifest.json", arcname="manifest.json")
+                  tf.add("work_ds/clips", arcname="clips")
+                  if os.path.isfile(opt_spk):
+                      tf.add(opt_spk, arcname="antalia_opt.speaker")
+
+              tar_mb = os.path.getsize(tar_path) / (1024.0 * 1024.0)
+
+              try:
+                  rel = json.loads(gh_api("GET", f"/releases/tags/{tag_name}"))
+              except Exception:
+                  body = json.dumps({
+                      "tag_name": tag_name,
+                      "name": "Seslab VTL Egitim Veri Seti (v1)",
+                      "prerelease": True,
+                      "body": "Adim 2 Veri Fabrikasi tarafindan uretilen hizali VTL + 30 param + 24kHz gercek ses paketi."
+                  }).encode()
+                  rel = json.loads(gh_api("POST", "/releases", data=body, extra={"Content-Type": "application/json"}))
+
+              # Ayni isimli eski asset varsa sil
+              for a in rel.get("assets", []):
+                  if a["name"] == asset_name:
+                      try:
+                          gh_api("DELETE", f"/releases/assets/{a['id']}")
+                      except Exception:
+                          pass
+
+              upload_base = rel["upload_url"].split("{")[0]
+              with open(tar_path, "rb") as f:
+                  up_resp = json.loads(gh_api(
+                      "POST",
+                      f"{upload_base}?name={asset_name}",
+                      data=f.read(),
+                      extra={"Content-Type": "application/gzip"}
+                  ))
+              download_url = up_resp.get("browser_download_url", "")
+
+              # Ozet grafik
+              fig, ax = plt.subplots(figsize=(7.5, 3.8))
+              ax.hist(clip_durs, bins=18, color="#134e4a", edgecolor="white")
+              ax.set_title(f"Adim 2 Veri Fabrikasi: {len(manifest)} Klip ({acc_sec/60.0:.1f} dk, {tar_mb:.1f} MB)")
+              ax.set_xlabel("Klip Suresi (saniye)")
+              ax.set_ylabel("Klip Sayisi")
+              ax.grid(alpha=0.25)
+              plt.tight_layout()
+              plt.savefig("out_bundle/step2_ozet.png", dpi=140)
+              plt.close(fig)
+
+              dt = round(time.perf_counter() - t0, 1)
+              now_tr = (datetime.datetime.now(datetime.timezone.utc) + datetime.timedelta(hours=3)).strftime("%H:%M:%S")
+              summary = {
+                  "dataset": "cloud0day3/antalia-voice-corpus",
+                  "speaker": used_speaker,
+                  "target_minutes": target_minutes,
+                  "actual_minutes": round(acc_sec / 60.0, 2),
+                  "total_clips": len(manifest),
+                  "failed_clips": failed_count,
+                  "archive_name": asset_name,
+                  "archive_mb": round(tar_mb, 2),
+                  "release_tag": tag_name,
+                  "download_url": download_url,
+                  "elapsed_min": round(dt / 60.0, 2)
+              }
+              with open("out_bundle/step2_dataset_summary.json", "w", encoding="utf-8") as f:
+                  json.dump(summary, f, ensure_ascii=False, indent=2)
+
+              out = {
+                  "status": "ok",
+                  "title": f"Adim 2 Bitti: {acc_sec/60.0:.1f} dk Veri Paketi Hazir!",
+                  "summary": f"{len(manifest)} klip islendi ({tar_mb:.1f} MB) ve dataset-v1 Release alanina yuklendi. Adim 3 egitime hazir.",
+                  "details": {
+                      "Islenen Klip": f"{len(manifest)} (hatali: {failed_count})",
+                      "Toplam Sure": f"{acc_sec/60.0:.2f} dk",
+                      "Paket Boyutu": f"{tar_mb:.1f} MB",
+                      "Konusmaci": used_speaker,
+                      "Calisma Suresi": f"{dt/60.0:.1f} dk"
+                  },
+                  "download_urls": [{"label": f"Veri Paketini Indir ({tar_mb:.1f} MB)", "url": download_url}] if download_url else [],
+                  "notify": True,
+                  "notify_message": f"Adim 2 tamamlandi: {len(manifest)} klip ({acc_sec/60.0:.1f} dk) hazir!",
+                  "timestamp": f"{now_tr} (TR)"
+              }
+              with open("out_bundle/result.json", "w", encoding="utf-8") as f:
+                  json.dump(out, f, ensure_ascii=False, indent=2)
+          except Exception:
+              save_error("Adim 2 Calisma Hatasi", traceback.format_exc()[-420:])
+          PYEOF
+
+          cp -f out_bundle/result.json results/step2_last_run.json || true
+          [ -f out_bundle/step2_dataset_summary.json ] && cp -f out_bundle/step2_dataset_summary.json results/step2_dataset_summary.json || true
+
+      - name: Sonucu depoya kaydet
+        run: |
+          git config user.name "Seslab Bot"
+          git config user.email "bot@seslab.local"
+          git add results/
+          git diff --cached --quiet || git commit -m "Update Step 2 dataset factory summary"
+          git push
+
+      - name: Sonucu yukle
+        uses: actions/upload-artifact@v4
+        with:
+          name: command-result
+          path: out_bundle/
+          retention-days: 1
