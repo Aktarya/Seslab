@@ -128,13 +128,52 @@ jobs:
               motor_obj = motor_list[0] if isinstance(motor_list, list) else motor_list
 
               base_mot_path = os.path.abspath("out_bundle/base_motor.txt")
-              if hasattr(motor_obj, "save"):
-                  motor_obj.save(base_mot_path)
-              elif hasattr(motor_obj, "to_file"):
-                  motor_obj.to_file(base_mot_path)
-              else:
-                  with open(base_mot_path, "w", encoding="utf-8") as f:
-                      f.write(str(motor_obj))
+              df = motor_obj.series
+              cols_lower = {c.lower(): c for c in df.columns}
+              sr_m = float(getattr(motor_obj, "sr", 400.9090909))
+              sr_vtl = float(vtl.get_constants()["sr_internal"])
+              n_in = len(df)
+              n_out = max(10, int(round(n_in * (sr_vtl / sr_m)))) if abs(sr_m - sr_vtl) > 5.0 else n_in
+              x_old = np.linspace(0.0, 1.0, n_in)
+              x_new = np.linspace(0.0, 1.0, n_out)
+
+              t_info = vtl.get_param_info("tract")
+              g_info = vtl.get_param_info("glottis")
+              g_aliases = {
+                  "F0": ["f0", "fundamental_frequency"],
+                  "PR": ["pr", "pressure", "lung_pressure"],
+                  "XB": ["xb", "x_bottom", "lower_displacement"],
+                  "XT": ["xt", "x_top", "upper_displacement"],
+                  "CA": ["ca", "chink_area"],
+                  "PL": ["pl", "lag", "phase_lag"],
+                  "RA": ["ra", "rel_amp", "relative_amplitude"],
+                  "DP": ["dp", "double_pulsing"],
+                  "PS": ["ps", "pulse_skewness"],
+                  "FL": ["fl", "flutter"],
+                  "AS": ["as", "aspiration_strength"],
+              }
+
+              def get_col(name, default_val, lo, hi, aliases=None):
+                  cand = [name.lower()] + (aliases or [])
+                  for key in cand:
+                      if key in cols_lower:
+                          vals = df[cols_lower[key]].to_numpy(dtype=float)
+                          if n_out != n_in:
+                              vals = np.interp(x_new, x_old, vals)
+                          return np.clip(vals, lo, hi)
+                  return np.full(n_out, float(default_val), dtype=float)
+
+              g_cols = [get_col(p["name"], p["standard"], float(p["min"]), float(p["max"]), g_aliases.get(p["name"])) for p in g_info]
+              t_cols = [get_col(p["name"], p["standard"], float(p["min"]), float(p["max"])) for p in t_info]
+              g_mat = np.stack(g_cols, axis=1)
+              t_mat = np.stack(t_cols, axis=1)
+
+              with open(base_mot_path, "w", encoding="utf-8") as f:
+                  f.write("Geometric glottis\n")
+                  f.write(f"{n_out}\n")
+                  for i in range(n_out):
+                      f.write(" ".join(f"{v:.5g}" for v in g_mat[i]) + "\n")
+                      f.write(" ".join(f"{v:.5g}" for v in t_mat[i]) + "\n")
 
               # 3) Speaker XML olusturma ve izole subprocess VTL sentezi
               orig_backup = "JD3_orig_backup.speaker"
