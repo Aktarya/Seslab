@@ -1,0 +1,219 @@
+# @cd-meta {"inputs":["none","text"],"interactive":false,"default_button":"Kaggle Test Et","input_hint":"Istege bagli not (bos birakilabilir)"}
+name: Kaggle 2x T4 GPU Baglanti Testi
+
+permissions:
+  contents: write
+
+on:
+  workflow_dispatch:
+    inputs:
+      user_input:
+        description: 'Test notu'
+        required: false
+        default: ''
+      mode:
+        description: 'Calisma modu'
+        required: false
+        default: 'once'
+      run_tag:
+        description: 'Eslesme etiketi'
+        required: false
+        default: ''
+
+jobs:
+  execute-command:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Depoyu cek
+        uses: actions/checkout@v4
+
+      - name: Kaggle CLI kur
+        run: pip install -q kaggle
+
+      - name: Kaggle 2x T4 GPU baglantisini test et (Direct Callback)
+        env:
+          KAGGLE_API_TOKEN: ${{ secrets.KAGGLE_API_TOKEN }}
+          KAGGLE_USERNAME: ${{ secrets.KAGGLE_USERNAME }}
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GITHUB_REPOSITORY: ${{ github.repository }}
+          USER_INPUT: ${{ github.event.inputs.user_input }}
+        run: |
+          mkdir -p ~/.kaggle out_bundle kaggle_job results
+          printf '%s' "$KAGGLE_API_TOKEN" > ~/.kaggle/access_token
+          chmod 600 ~/.kaggle/access_token
+
+          python3 - << 'PYEOF'
+          import os, json, time, random, zipfile, subprocess, datetime, urllib.request
+
+          now_tr = (datetime.datetime.utcnow() + datetime.timedelta(hours=3)).strftime("%H:%M:%S")
+          k_token = os.environ.get("KAGGLE_API_TOKEN", "").strip()
+          k_user = os.environ.get("KAGGLE_USERNAME", "").strip()
+          gh_token = os.environ["GITHUB_TOKEN"]
+          repo = os.environ["GITHUB_REPOSITORY"]
+
+          if not k_token or not k_user:
+              out = {
+                  "status": "warning",
+                  "title": "Kaggle Secret Eksik",
+                  "summary": "Depo Secrets bolumunde KAGGLE_API_TOKEN veya KAGGLE_USERNAME eksik.",
+                  "details": {"KAGGLE_API_TOKEN": "VAR" if k_token else "EKSIK", "KAGGLE_USERNAME": k_user or "EKSIK"},
+                  "notify": True,
+                  "timestamp": f"{now_tr} (TR)"
+              }
+              with open("out_bundle/result.json", "w", encoding="utf-8") as f:
+                  json.dump(out, f, ensure_ascii=False, indent=2)
+              raise SystemExit(0)
+
+          gh_headers = {
+              "Authorization": f"Bearer {gh_token}",
+              "Accept": "application/vnd.github+json",
+              "User-Agent": "KomutPaneli-Kaggle"
+          }
+
+          def gh_api(method, path, data=None, extra=None):
+              h = dict(gh_headers)
+              if extra:
+                  h.update(extra)
+              url = path if path.startswith("http") else f"https://api.github.com/repos/{repo}{path}"
+              req = urllib.request.Request(url, data=data, headers=h, method=method)
+              with urllib.request.urlopen(req, timeout=60) as r:
+                  return r.read()
+
+          try:
+              rel = json.loads(gh_api("GET", "/releases/tags/_cmd_inbox"))
+          except Exception:
+              body = json.dumps({"tag_name": "_cmd_inbox", "name": "Komut Paneli Inbox", "prerelease": True}).encode()
+              rel = json.loads(gh_api("POST", "/releases", data=body, extra={"Content-Type": "application/json"}))
+
+          upload_base = rel["upload_url"].split("{")[0]
+          rand_id = str(random.randint(100000, 999999))
+          slug = f"seslab-gpu-test-{rand_id}"
+          cb_zip = f"kaggle_res_{rand_id}.zip"
+
+          meta = {
+              "id": f"{k_user}/{slug}",
+              "title": f"Seslab GPU Test {rand_id}",
+              "code_file": "script.py",
+              "language": "python",
+              "kernel_type": "script",
+              "is_private": True,
+              "enable_gpu": True,
+              "enable_tpu": False,
+              "enable_internet": True,
+              "dataset_sources": [],
+              "competition_sources": [],
+              "kernel_sources": []
+          }
+          with open("kaggle_job/kernel-metadata.json", "w", encoding="utf-8") as f:
+              json.dump(meta, f, indent=2)
+
+          lines = [
+              "import os, json, time, zipfile, subprocess, datetime, urllib.request",
+              "t0 = time.perf_counter()",
+              "gpu_info = subprocess.getoutput('nvidia-smi --query-gpu=name,memory.total --format=csv,noheader').strip()",
+              "py_ver = subprocess.getoutput('python3 --version').strip()",
+              "torch_info = 'yok'",
+              "try:",
+              "    import torch",
+              "    torch_info = f'{torch.__version__} (CUDA={torch.cuda.is_available()}, count={torch.cuda.device_count()})'",
+              "except Exception as e:",
+              "    torch_info = str(e)",
+              "dt = round(time.perf_counter() - t0, 2)",
+              "now_tr = (datetime.datetime.utcnow() + datetime.timedelta(hours=3)).strftime('%H:%M:%S')",
+              "os.makedirs('res_pkg', exist_ok=True)",
+              "out = {",
+              "    'status': 'ok',",
+              "    'title': 'Kaggle 2x T4 GPU Baglantisi Basarili!',",
+              "    'summary': 'Kaggle GPU calisti ve sonuc dogrudan Aktarya/Seslab deposuna geri aktarildi.',",
+              "    'details': {",
+              "        'GPU': gpu_info or 'GPU algilanamadi',",
+              "        'PyTorch': torch_info,",
+              "        'Python': py_ver,",
+              "        'Sure': f'{dt} sn',",
+              f"        'Kaggle Slug': {json.dumps(slug)}",
+              "    },",
+              "    'notify': True,",
+              "    'timestamp': f'{now_tr} (TR)'",
+              "}",
+              "with open('res_pkg/result.json', 'w', encoding='utf-8') as f:",
+              "    json.dump(out, f, ensure_ascii=False, indent=2)",
+              f"zip_name = {json.dumps(cb_zip)}",
+              "with zipfile.ZipFile(zip_name, 'w', zipfile.ZIP_DEFLATED) as zf:",
+              "    for fn in os.listdir('res_pkg'):",
+              "        zf.write(os.path.join('res_pkg', fn), fn)",
+              "with open(zip_name, 'rb') as f:",
+              "    payload = f.read()",
+              f"up_url = {json.dumps(upload_base)} + '?name=' + zip_name",
+              "req = urllib.request.Request(up_url, data=payload, method='POST', headers={",
+              f"    'Authorization': 'Bearer ' + {json.dumps(gh_token)},",
+              "    'Content-Type': 'application/zip',",
+              "    'User-Agent': 'Kaggle-Callback'",
+              "})",
+              "urllib.request.urlopen(req, timeout=120).read()",
+          ]
+          with open("kaggle_job/script.py", "w", encoding="utf-8") as f:
+              f.write("\n".join(lines) + "\n")
+
+          push = subprocess.run(["kaggle", "kernels", "push", "-p", "kaggle_job"], capture_output=True, text=True)
+          if push.returncode != 0:
+              out = {
+                  "status": "error",
+                  "title": "Kaggle Push Hatasi",
+                  "summary": (push.stderr or push.stdout).strip()[:400],
+                  "details": {"Slug": slug},
+                  "notify": True,
+                  "timestamp": f"{now_tr} (TR)"
+              }
+              with open("out_bundle/result.json", "w", encoding="utf-8") as f:
+                  json.dump(out, f, ensure_ascii=False, indent=2)
+              raise SystemExit(0)
+
+          found = False
+          for _ in range(100):
+              time.sleep(6)
+              rel_now = json.loads(gh_api("GET", "/releases/tags/_cmd_inbox"))
+              for asset in rel_now.get("assets", []):
+                  if asset["name"] == cb_zip:
+                      raw = gh_api("GET", f"/releases/assets/{asset['id']}", extra={"Accept": "application/octet-stream"})
+                      with open(cb_zip, "wb") as f:
+                          f.write(raw)
+                      with zipfile.ZipFile(cb_zip, "r") as zf:
+                          zf.extractall("out_bundle")
+                      try:
+                          gh_api("DELETE", f"/releases/assets/{asset['id']}")
+                      except Exception:
+                          pass
+                      found = True
+                      break
+              if found:
+                  break
+
+          if not found:
+              out = {
+                  "status": "error",
+                  "title": "Kaggle Zaman Asimi",
+                  "summary": "Kaggle GPU gorevi beklenen surede geri bildirim gondermedi.",
+                  "details": {"Slug": slug},
+                  "notify": True,
+                  "timestamp": f"{now_tr} (TR)"
+              }
+              with open("out_bundle/result.json", "w", encoding="utf-8") as f:
+                  json.dump(out, f, ensure_ascii=False, indent=2)
+          PYEOF
+
+          cp out_bundle/result.json results/kaggle_test_status.json
+
+      - name: Test sonucunu depoya kaydet
+        run: |
+          git config user.name "Seslab Bot"
+          git config user.email "bot@seslab.local"
+          git add results/kaggle_test_status.json
+          git diff --cached --quiet || git commit -m "Update Kaggle GPU test status"
+          git push
+
+      - name: Sonucu yukle
+        uses: actions/upload-artifact@v4
+        with:
+          name: command-result
+          path: out_bundle/
+          retention-days: 1
