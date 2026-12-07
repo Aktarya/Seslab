@@ -1,10 +1,10 @@
 {
   "status": "error",
   "title": "Adim 1 Calisma Hatasi",
-  "summary": "Traceback (most recent call last):\n  File \"<stdin>\", line 87, in <module>\n  File \"/opt/hostedtoolcache/Python/3.11.18/x64/lib/python3.11/site-packages/target_approximation/core.py\", line 1016, in save\n    raise ValueError(\nValueError: \n                The file extension is not supported: /home/runner/work/Seslab/Seslab/out_bundle/base_motor.txt\n                \n",
+  "summary": ": \n        The VTL API function vtlTractSequenceToAudio returned the error code\n        2 which probably means: Synthesis of the tract sequence file failed.. Please\n        check the API documention or backend source code for details.\n        \n            The function arguments were: {'motor_file': '/home/runner/work/Seslab/Seslab/out_bundle/base_motor.txt', 'audio_file': 'out_bundle/vtl_once_jd3.wav'}.\n            \n",
   "details": {
     "Asama": "Adim 1 (GitHub Actions CPU)"
   },
   "notify": true,
-  "timestamp": "22:43:51 (TR)"
+  "timestamp": "23:08:18 (TR)"
 }
