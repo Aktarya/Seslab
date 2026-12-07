@@ -1,10 +1,10 @@
 {
   "status": "error",
-  "title": "Kaggle Zaman Asimi (60 dk)",
-  "summary": "Kaggle GPU gorevi 60 dakika icinde geri bildirim gondermedi.",
+  "title": "Adim 1 Calisma Hatasi",
+  "summary": "                      ~~~~~~~~~~~~~~^^^^^^^^\n  File \"/usr/lib/python3.14/asyncio/tasks.py\", line 799, in gather\n    loop = events.get_event_loop()\n  File \"/usr/lib/python3.14/asyncio/events.py\", line 715, in get_event_loop\n    raise RuntimeError('There is no current event loop in thread %r.'\n                       % threading.current_thread().name)\nRuntimeError: There is no current event loop in thread 'MainThread'.\n",
   "details": {
-    "Slug": "seslab-step1-155762"
+    "Asama": "Adim 1 (GitHub Actions CPU)"
   },
   "notify": true,
-  "timestamp": "20:31:33 (TR)"
+  "timestamp": "21:39:18 (TR)"
 }
