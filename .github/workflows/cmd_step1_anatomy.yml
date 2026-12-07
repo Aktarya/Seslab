@@ -1,4 +1,4 @@
-# @cd-meta {"inputs":["none","text"],"interactive":false,"default_button":"Adim 1 Baslat","input_hint":"Ornek: trials=120 (bos birakilirsa 100 deneme)"}
+# @cd-meta {"inputs":["none","text"],"interactive":false,"default_button":"Adim 1 Baslat","input_hint":"Ornek: trials=100 (bos birakilirsa 100 deneme)"}
 name: Adim 1 - TensorTract2 ve 17 Sabit Optimizasyonu
 
 permissions:
@@ -8,7 +8,7 @@ on:
   workflow_dispatch:
     inputs:
       user_input:
-        description: 'Istege bagli ayarlar (orn: trials=120)'
+        description: 'Istege bagli ayarlar (orn: trials=100)'
         required: false
         default: ''
       mode:
@@ -43,9 +43,9 @@ jobs:
           chmod 600 ~/.kaggle/access_token
 
           python3 - << 'PYEOF'
-          import os, json, time, random, zipfile, subprocess, datetime, urllib.request, urllib.error
+          import os, json, time, random, zipfile, subprocess, datetime, textwrap, urllib.request, urllib.error
 
-          now_tr = (datetime.datetime.utcnow() + datetime.timedelta(hours=3)).strftime("%H:%M:%S")
+          now_tr = (datetime.datetime.now(datetime.timezone.utc) + datetime.timedelta(hours=3)).strftime("%H:%M:%S")
           k_token = os.environ.get("KAGGLE_API_TOKEN", "").strip()
           k_user = os.environ.get("KAGGLE_USERNAME", "").strip()
           gh_token = os.environ["GITHUB_TOKEN"]
@@ -115,18 +115,17 @@ jobs:
           with open("kaggle_job/kernel-metadata.json", "w", encoding="utf-8") as f:
               json.dump(meta, f, indent=2)
 
-          # Kaggle GPU icinde calisacak tam Adim 1 betigi
-          script_code = f'''
-          import os, sys, json, time, zipfile, subprocess, datetime, urllib.request, traceback
+          script_template = '''
+          import os, sys, json, time, shutil, zipfile, subprocess, datetime, urllib.request, traceback
           import xml.etree.ElementTree as ET
 
           t0 = time.perf_counter()
           os.makedirs("res_pkg", exist_ok=True)
-          UPLOAD_BASE = {json.dumps(upload_base)}
-          GH_TOKEN = {json.dumps(gh_token)}
-          ZIP_NAME = {json.dumps(cb_zip)}
-          SLUG = {json.dumps(slug)}
-          N_TRIALS = {n_trials}
+          UPLOAD_BASE = __UPLOAD_BASE__
+          GH_TOKEN = __GH_TOKEN__
+          ZIP_NAME = __ZIP_NAME__
+          SLUG = __SLUG__
+          N_TRIALS = __N_TRIALS__
 
           def upload_package():
               with zipfile.ZipFile(ZIP_NAME, "w", zipfile.ZIP_DEFLATED) as zf:
@@ -138,24 +137,24 @@ jobs:
                   UPLOAD_BASE + "?name=" + ZIP_NAME,
                   data=payload,
                   method="POST",
-                  headers={{
+                  headers={
                       "Authorization": "Bearer " + GH_TOKEN,
                       "Content-Type": "application/zip",
                       "User-Agent": "Kaggle-Step1-Callback"
-                  }}
+                  }
               )
               urllib.request.urlopen(req, timeout=180).read()
 
           def write_error(title, msg):
-              now_tr = (datetime.datetime.utcnow() + datetime.timedelta(hours=3)).strftime("%H:%M:%S")
-              out = {{
+              now_tr = (datetime.datetime.now(datetime.timezone.utc) + datetime.timedelta(hours=3)).strftime("%H:%M:%S")
+              out = {
                   "status": "error",
                   "title": title,
                   "summary": str(msg)[:450],
-                  "details": {{"Slug": SLUG}},
+                  "details": {"Slug": SLUG},
                   "notify": True,
-                  "timestamp": f"{{now_tr}} (TR)"
-              }}
+                  "timestamp": f"{now_tr} (TR)"
+              }
               with open("res_pkg/result.json", "w", encoding="utf-8") as f:
                   json.dump(out, f, ensure_ascii=False, indent=2)
               upload_package()
@@ -179,7 +178,7 @@ jobs:
 
               optuna.logging.set_verbosity(optuna.logging.WARNING)
 
-              # 1) antalia-voice-corpus veri setinden ilk temiz ~10 sn ses parcasini cek
+              # 1) antalia-voice-corpus veri setinden ilk temiz ~8-12 sn ses parcasini cek
               ds = load_dataset("cloud0day3/antalia-voice-corpus", split="train", streaming=True)
               clips = []
               texts = []
@@ -221,19 +220,20 @@ jobs:
                   with open(base_mot_path, "w", encoding="utf-8") as f:
                       f.write(str(motor_obj))
 
-              # 3) Yardimci: speaker XML'ini modifiye edip izole subprocess ile VTL sentezle
-              base_spk_xml = open(vtl.DEFAULT_SPEAKER_PATH, "r", encoding="utf-8").read()
+              # 3) Speaker XML olusturma ve izole VTL sentezi
+              orig_backup = "JD3_orig_backup.speaker"
+              shutil.copyfile(vtl.DEFAULT_SPEAKER_PATH, orig_backup)
+              with open(orig_backup, "r", encoding="utf-8") as f:
+                  base_spk_xml = f.read()
 
               def build_speaker_xml(out_xml_path, params):
                   root = ET.fromstring(base_spk_xml)
-                  # 4 sabit glottis parametresi (RT, RL, RF0, CL)
                   for gm in root.findall(".//glottis_model"):
                       if gm.attrib.get("type") == "Geometric glottis":
                           for p in gm.findall("./static_params/param"):
                               nm = p.attrib.get("name")
                               if nm in params:
-                                  p.attrib["neutral"] = f"{{params[nm]:.6f}}"
-                  # 13 sabit anatomi olceklemesi (damak/cene olcekleri)
+                                  p.attrib["neutral"] = f"{params[nm]:.6f}"
                   scale_x = params["scale_x"]
                   scale_y = params["scale_y"]
                   pal_h = params["palate_h_scale"]
@@ -241,39 +241,27 @@ jobs:
                   if anat is not None:
                       for tag in anat.findall(".//palate/*"):
                           if "x" in tag.attrib:
-                              tag.attrib["x"] = f"{{float(tag.attrib['x']) * scale_x:.4f}}"
+                              tag.attrib["x"] = f"{float(tag.attrib['x']) * scale_x:.4f}"
                           if "palate_height" in tag.attrib:
-                              tag.attrib["palate_height"] = f"{{float(tag.attrib['palate_height']) * pal_h:.4f}}"
+                              tag.attrib["palate_height"] = f"{float(tag.attrib['palate_height']) * pal_h:.4f}"
                       for tag in anat.findall(".//jaw/*"):
                           if "x" in tag.attrib:
-                              tag.attrib["x"] = f"{{float(tag.attrib['x']) * scale_x:.4f}}"
+                              tag.attrib["x"] = f"{float(tag.attrib['x']) * scale_x:.4f}"
                           if "jaw_height" in tag.attrib:
-                              tag.attrib["jaw_height"] = f"{{float(tag.attrib['jaw_height']) * scale_y:.4f}}"
+                              tag.attrib["jaw_height"] = f"{float(tag.attrib['jaw_height']) * scale_y:.4f}"
                   ET.ElementTree(root).write(out_xml_path, encoding="utf-8", xml_declaration=True)
 
-              def synth_with_speaker(spk_path, wav_out):
-                  code = (
-                      "import vocaltractlab_cython as vtl\\n"
-                      f"vtl.VocalTractLabApi.initialize({json.dumps(spk_path)}) if hasattr(vtl.VocalTractLabApi, 'initialize') else None\\n"
-                      f"vtl.motor_file_to_audio_file({json.dumps(base_mot_path)}, {json.dumps(wav_out)})\\n"
-                  )
-                  # VTL DEFAULT_SPEAKER_PATH yerine dogrudan hedef speaker yukleme
-                  code2 = (
-                      "import vocaltractlab_cython as vtl\\n"
-                      f"if hasattr(vtl, 'active_speaker'):\\n"
-                      f"    pass\\n"
-                      f"vtl.motor_file_to_audio_file({json.dumps(base_mot_path)}, {json.dumps(wav_out)})\\n"
-                  )
-                  env = dict(os.environ)
-                  subprocess.run([sys.executable, "-c", code2], check=True, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=45)
-
-              # Varsayilan JD3 ile sentez ve Mel kaybi olcumu
-              vtl_before_wav = "res_pkg/vtl_once_jd3.wav"
-              vtl.motor_file_to_audio_file(base_mot_path, vtl_before_wav)
+              def synth_with_speaker(spk_file, wav_out):
+                  shutil.copyfile(spk_file, vtl.DEFAULT_SPEAKER_PATH)
+                  try:
+                      cmd = f"import vocaltractlab_cython as vtl; vtl.motor_file_to_audio_file({json.dumps(base_mot_path)}, {json.dumps(wav_out)})"
+                      subprocess.run([sys.executable, "-c", cmd], check=True, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=45)
+                  finally:
+                      shutil.copyfile(orig_backup, vtl.DEFAULT_SPEAKER_PATH)
 
               def mel_distance(wav_a, wav_b):
-                  ya, sra = librosa.load(wav_a, sr=sr_target)
-                  yb, srb = librosa.load(wav_b, sr=sr_target)
+                  ya, _ = librosa.load(wav_a, sr=sr_target)
+                  yb, _ = librosa.load(wav_b, sr=sr_target)
                   L = min(len(ya), len(yb))
                   if L < 1024:
                       return 999.0
@@ -283,14 +271,12 @@ jobs:
                   mb = librosa.power_to_db(librosa.feature.melspectrogram(y=yb, sr=sr_target, n_mels=80))
                   return float(np.mean(np.abs(ma - mb)))
 
+              vtl_before_wav = "res_pkg/vtl_once_jd3.wav"
+              vtl.motor_file_to_audio_file(base_mot_path, vtl_before_wav)
               base_loss = mel_distance(ref_wav, vtl_before_wav)
 
-              # 4) Optuna ile 4 statik glottis + 3 ana anatomi olcegi optimizasyonu
-              # (vtl.set_anatomy_params + XML kayit)
-              base_anat = np.array(vtl.get_anatomy_params(), dtype=float)
-
               def eval_trial(trial):
-                  p = {{
+                  p = {
                       "RT": trial.suggest_float("RT", 0.30, 0.85),
                       "RL": trial.suggest_float("RL", 0.85, 1.95),
                       "RF0": trial.suggest_float("RF0", 85.0, 260.0),
@@ -298,32 +284,16 @@ jobs:
                       "scale_x": trial.suggest_float("scale_x", 0.78, 1.15),
                       "scale_y": trial.suggest_float("scale_y", 0.78, 1.15),
                       "palate_h_scale": trial.suggest_float("palate_h_scale", 0.78, 1.20),
-                  }}
-                  tmp_spk = f"tmp_spk_{{trial.number}}.speaker"
-                  tmp_wav = f"tmp_wav_{{trial.number}}.wav"
+                  }
+                  tmp_spk = f"tmp_spk_{trial.number}.speaker"
+                  tmp_wav = f"tmp_wav_{trial.number}.wav"
                   build_speaker_xml(tmp_spk, p)
-                  # Subprocess icinde yeni speaker dosyasini paket yoluna gecici baglayarak veya initialize ederek sentezle
-                  run_py = (
-                      "import shutil, vocaltractlab_cython as vtl\\n"
-                      f"shutil.copyfile({json.dumps(tmp_spk)}, vtl.DEFAULT_SPEAKER_PATH)\\n"
-                  )
-                  # Once kopyala, sonra yeni python surecinde VTL import edip sentezle!
-                  shutil_cmd = (
-                      "import vocaltractlab_cython as vtl\\n"
-                      f"vtl.motor_file_to_audio_file({json.dumps(base_mot_path)}, {json.dumps(tmp_wav)})\\n"
-                  )
-                  import shutil
-                  orig_backup = "JD3_orig_backup.speaker"
-                  if not os.path.exists(orig_backup):
-                      shutil.copyfile(vtl.DEFAULT_SPEAKER_PATH, orig_backup)
-                  shutil.copyfile(tmp_spk, vtl.DEFAULT_SPEAKER_PATH)
                   try:
-                      subprocess.run([sys.executable, "-c", shutil_cmd], check=True, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=40)
+                      synth_with_speaker(tmp_spk, tmp_wav)
                       loss = mel_distance(ref_wav, tmp_wav)
                   except Exception:
                       loss = 999.0
                   finally:
-                      shutil.copyfile(orig_backup, vtl.DEFAULT_SPEAKER_PATH)
                       for fp in (tmp_spk, tmp_wav):
                           if os.path.exists(fp):
                               os.remove(fp)
@@ -337,15 +307,9 @@ jobs:
               opt_spk_path = "res_pkg/antalia_opt.speaker"
               build_speaker_xml(opt_spk_path, best_params)
 
-              # En iyi speaker ile final karsilastirma WAV uret
-              import shutil
-              orig_backup = "JD3_orig_backup.speaker"
-              shutil.copyfile(opt_spk_path, vtl.DEFAULT_SPEAKER_PATH)
               vtl_after_wav = "res_pkg/vtl_sonra_opt.wav"
-              subprocess.run([sys.executable, "-c", f"import vocaltractlab_cython as vtl; vtl.motor_file_to_audio_file({json.dumps(base_mot_path)}, {json.dumps(vtl_after_wav)})"], check=True)
-              shutil.copyfile(orig_backup, vtl.DEFAULT_SPEAKER_PATH)
+              synth_with_speaker(opt_spk_path, vtl_after_wav)
 
-              # Grafik ciz
               hist = [t.value for t in study.trials if t.value is not None and t.value < 900]
               fig, ax = plt.subplots(figsize=(8, 4))
               ax.plot(hist, color="#2563eb", alpha=0.5, label="Deneme Mel Kaybi")
@@ -353,7 +317,7 @@ jobs:
                   best_curve = np.minimum.accumulate(hist)
                   ax.plot(best_curve, color="#dc2626", linewidth=2.0, label="En Iyi Mel Kaybi")
               ax.axhline(base_loss, color="#64748b", linestyle="--", label=f"Baslangic JD3 ({base_loss:.2f} dB)")
-              ax.set_title("Adim 1: 17 Sabit Anatomi Optimizasyonu (antalia-voice-corpus)")
+              ax.set_title("Adim 1: Sabit Anatomi Optimizasyonu (antalia-voice-corpus)")
               ax.set_xlabel("Deneme")
               ax.set_ylabel("Mel-Spektrogram L1 Kaybi (dB)")
               ax.legend()
@@ -362,8 +326,8 @@ jobs:
               plt.close(fig)
 
               dt = round(time.perf_counter() - t0, 1)
-              now_tr = (datetime.datetime.utcnow() + datetime.timedelta(hours=3)).strftime("%H:%M:%S")
-              summary_data = {{
+              now_tr = (datetime.datetime.now(datetime.timezone.utc) + datetime.timedelta(hours=3)).strftime("%H:%M:%S")
+              summary_data = {
                   "dataset": "cloud0day3/antalia-voice-corpus",
                   "ref_duration_sec": round(total_sec, 2),
                   "sample_texts": texts,
@@ -371,38 +335,47 @@ jobs:
                   "base_jd3_mel_loss_db": round(base_loss, 3),
                   "best_opt_mel_loss_db": round(best_loss, 3),
                   "improvement_db": round(base_loss - best_loss, 3),
-                  "best_params": {{k: round(float(v), 4) for k, v in best_params.items()}},
+                  "best_params": {k: round(float(v), 4) for k, v in best_params.items()},
                   "elapsed_sec": dt,
                   "slug": SLUG
-              }}
+              }
               with open("res_pkg/step1_anatomy.json", "w", encoding="utf-8") as f:
                   json.dump(summary_data, f, ensure_ascii=False, indent=2)
 
-              out = {{
+              out = {
                   "status": "ok",
                   "title": "Adim 1 Tamamlandi: Sabit Anatomi Optimize Edildi",
                   "summary": f"Mel kaybi {base_loss:.2f} dB -> {best_loss:.2f} dB dustu ({len(study.trials)} deneme, {dt} sn). Sonuclar depoya kaydedildi.",
-                  "details": {{
+                  "details": {
                       "Veri Seti": "antalia-voice-corpus",
-                      "Referans Sure": f"{{total_sec:.1f}} sn",
-                      "Baslangic (JD3) Kayip": f"{{base_loss:.2f}} dB",
-                      "Optimize Kayip": f"{{best_loss:.2f}} dB",
-                      "En Iyi Parametreler": json.dumps({{k: round(float(v), 3) for k, v in best_params.items()}}),
-                      "Sure": f"{{dt}} sn"
-                  }},
+                      "Referans Sure": f"{total_sec:.1f} sn",
+                      "Baslangic (JD3) Kayip": f"{base_loss:.2f} dB",
+                      "Optimize Kayip": f"{best_loss:.2f} dB",
+                      "En Iyi Parametreler": json.dumps({k: round(float(v), 3) for k, v in best_params.items()}),
+                      "Sure": f"{dt} sn"
+                  },
                   "notify": True,
-                  "notify_message": f"Adim 1 bitti! Mel kaybi {{base_loss:.2f}} -> {{best_loss:.2f}} dB",
-                  "timestamp": f"{{now_tr}} (TR)"
-              }}
+                  "notify_message": f"Adim 1 bitti! Mel kaybi {base_loss:.2f} -> {best_loss:.2f} dB",
+                  "timestamp": f"{now_tr} (TR)"
+              }
               with open("res_pkg/result.json", "w", encoding="utf-8") as f:
                   json.dump(out, f, ensure_ascii=False, indent=2)
               upload_package()
-          except Exception as e:
+          except Exception:
               write_error("Adim 1 Calisma Hatasi", traceback.format_exc()[-420:])
           '''
-          import textwrap
+
+          script_code = textwrap.dedent(script_template).lstrip()
+          script_code = (
+              script_code
+              .replace("__UPLOAD_BASE__", json.dumps(upload_base))
+              .replace("__GH_TOKEN__", json.dumps(gh_token))
+              .replace("__ZIP_NAME__", json.dumps(cb_zip))
+              .replace("__SLUG__", json.dumps(slug))
+              .replace("__N_TRIALS__", str(n_trials))
+          )
           with open("kaggle_job/script.py", "w", encoding="utf-8") as f:
-              f.write(textwrap.dedent(script_code).lstrip())
+              f.write(script_code)
 
           push = subprocess.run(["kaggle", "kernels", "push", "-p", "kaggle_job"], capture_output=True, text=True)
           if push.returncode != 0:
@@ -418,7 +391,6 @@ jobs:
                   json.dump(out, f, ensure_ascii=False, indent=2)
               raise SystemExit(0)
 
-          # Maksimum 60 dakika bekle (Kaggle GPU kuyrugu + TensorTract2 + Optuna)
           found = False
           for poll_i in range(360):
               time.sleep(10)
