@@ -52,7 +52,8 @@ jobs:
           import matplotlib
           matplotlib.use("Agg")
           import matplotlib.pyplot as plt
-          from datasets import load_dataset
+          import io
+          from datasets import load_dataset, Audio
           import vocaltractlab_cython as vtl
           from tensortract2 import TensorTract2
 
@@ -84,14 +85,20 @@ jobs:
           try:
               # 1) antalia-voice-corpus icinden ilk temiz ~7-10 sn ses parcasini cek
               ds = load_dataset("cloud0day3/antalia-voice-corpus", split="train", streaming=True)
+              ds = ds.cast_column("audio", Audio(decode=False))
               clips = []
               texts = []
               total_sec = 0.0
               sr_target = 24000
               for row in ds:
                   aud = row["audio"]
-                  arr = np.asarray(aud["array"], dtype=np.float32)
-                  sr_in = int(aud["sampling_rate"])
+                  if aud.get("bytes"):
+                      arr, sr_in = sf.read(io.BytesIO(aud["bytes"]), dtype="float32")
+                  else:
+                      arr, sr_in = sf.read(aud["path"], dtype="float32")
+                  if arr.ndim > 1:
+                      arr = np.mean(arr, axis=1)
+                  sr_in = int(sr_in)
                   if sr_in != sr_target:
                       arr = librosa.resample(arr, orig_sr=sr_in, target_sr=sr_target)
                   dur = len(arr) / float(sr_target)
