@@ -35,7 +35,7 @@ jobs:
       - name: Bagimliliklari kur (Hizli CPU)
         run: |
           pip install -q torch torchaudio --index-url https://download.pytorch.org/whl/cpu
-          pip install -q vocaltractlab-cython tensortract2 optuna datasets soundfile librosa matplotlib
+          pip install -q vocaltractlab-cython tensortract2 optuna soundfile librosa matplotlib
 
       - name: TensorTract2 ve Sabit Anatomi Optimizasyonu
         env:
@@ -43,7 +43,7 @@ jobs:
         run: |
           mkdir -p out_bundle results
           python3 - << 'PYEOF'
-          import os, sys, json, time, shutil, subprocess, datetime, traceback
+          import os, io, sys, json, time, shutil, subprocess, datetime, traceback, urllib.request
           import xml.etree.ElementTree as ET
           import numpy as np
           import soundfile as sf
@@ -52,8 +52,6 @@ jobs:
           import matplotlib
           matplotlib.use("Agg")
           import matplotlib.pyplot as plt
-          import io
-          from datasets import load_dataset, Audio
           import vocaltractlab_cython as vtl
           from tensortract2 import TensorTract2
 
@@ -83,37 +81,34 @@ jobs:
                   json.dump(out, f, ensure_ascii=False, indent=2)
 
           try:
-              # 1) antalia-voice-corpus icinden ilk temiz ~7-10 sn ses parcasini cek
-              ds = load_dataset("cloud0day3/antalia-voice-corpus", split="train", streaming=True)
-              ds = ds.cast_column("audio", Audio(decode=False))
-              clips = []
-              texts = []
-              total_sec = 0.0
+              # 1) antalia-voice-corpus icinden dogrudan ham .wav cek (datasets/torchcodec olmadan)
+              hf_base = "https://huggingface.co/datasets/cloud0day3/antalia-voice-corpus/resolve/main"
+              meta_req = urllib.request.Request(
+                  f"{hf_base}/metadata.jsonl",
+                  headers={"User-Agent": "Seslab-Step1", "Range": "bytes=0-12000"}
+              )
+              with urllib.request.urlopen(meta_req, timeout=30) as r:
+                  meta_lines = r.read().decode("utf-8", errors="replace").splitlines()
+
+              first_meta = json.loads(meta_lines[0])
+              wav_rel = first_meta["file_name"]
+              sample_text = str(first_meta.get("transcript", ""))[:120]
+
+              wav_req = urllib.request.Request(f"{hf_base}/{wav_rel}", headers={"User-Agent": "Seslab-Step1"})
+              with urllib.request.urlopen(wav_req, timeout=60) as r:
+                  wav_bytes = r.read()
+
+              arr, sr_in = sf.read(io.BytesIO(wav_bytes), dtype="float32")
+              if arr.ndim > 1:
+                  arr = np.mean(arr, axis=1)
               sr_target = 24000
-              for row in ds:
-                  aud = row["audio"]
-                  if aud.get("bytes"):
-                      arr, sr_in = sf.read(io.BytesIO(aud["bytes"]), dtype="float32")
-                  else:
-                      arr, sr_in = sf.read(aud["path"], dtype="float32")
-                  if arr.ndim > 1:
-                      arr = np.mean(arr, axis=1)
-                  sr_in = int(sr_in)
-                  if sr_in != sr_target:
-                      arr = librosa.resample(arr, orig_sr=sr_in, target_sr=sr_target)
-                  dur = len(arr) / float(sr_target)
-                  if dur < 1.5 or dur > 10.0:
-                      continue
-                  clips.append(arr)
-                  texts.append(str(row.get("text", ""))[:90])
-                  total_sec += dur
-                  if total_sec >= 7.0:
-                      break
+              if int(sr_in) != sr_target:
+                  arr = librosa.resample(arr, orig_sr=int(sr_in), target_sr=sr_target)
 
-              if not clips:
-                  raise RuntimeError("antalia-voice-corpus icinden uygun klip cekilemedi.")
-
-              ref_audio = np.concatenate(clips)
+              # Hizli optimizasyon icin ilk 8.0 saniyeyi al
+              max_samples = int(8.0 * sr_target)
+              ref_audio = arr[:max_samples]
+              total_sec = len(ref_audio) / float(sr_target)
               ref_wav = "out_bundle/ref_orijinal.wav"
               sf.write(ref_wav, ref_audio, sr_target)
 
@@ -240,8 +235,9 @@ jobs:
               now_tr = (datetime.datetime.now(datetime.timezone.utc) + datetime.timedelta(hours=3)).strftime("%H:%M:%S")
               summary_data = {
                   "dataset": "cloud0day3/antalia-voice-corpus",
+                  "clip_file": wav_rel,
                   "ref_duration_sec": round(total_sec, 2),
-                  "sample_texts": texts,
+                  "sample_text": sample_text,
                   "n_trials": len(study.trials),
                   "base_jd3_mel_loss_db": round(base_loss, 3),
                   "best_opt_mel_loss_db": round(best_loss, 3),
