@@ -112,7 +112,17 @@ jobs:
               ref_wav = "out_bundle/ref_orijinal.wav"
               sf.write(ref_wav, ref_audio, sr_target)
 
-              # 2) TensorTract2 ile 30 dinamik VTL parametresi cikar
+              # 2) torchaudio.load'u soundfile ile bagla (torchcodec olmadan) ve TensorTract2 calistir
+              import torch, torchaudio
+              def _sf_load(path, *args, **kwargs):
+                  data, sr_l = sf.read(str(path), dtype="float32")
+                  if data.ndim == 1:
+                      data = data[None, :]
+                  else:
+                      data = data.T
+                  return torch.from_numpy(data.copy()), int(sr_l)
+              torchaudio.load = _sf_load
+
               tt2 = TensorTract2()
               motor_list = tt2.speech_to_motor(ref_wav)
               motor_obj = motor_list[0] if isinstance(motor_list, list) else motor_list
