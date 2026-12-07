@@ -1,0 +1,10 @@
+{
+  "status": "error",
+  "title": "Kaggle Zaman Asimi (60 dk)",
+  "summary": "Kaggle GPU gorevi 60 dakika icinde geri bildirim gondermedi.",
+  "details": {
+    "Slug": "seslab-step1-155762"
+  },
+  "notify": true,
+  "timestamp": "20:31:33 (TR)"
+}
