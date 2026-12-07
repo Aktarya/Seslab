@@ -1,0 +1,18 @@
+{
+  "dataset": "cloud0day3/antalia-voice-corpus",
+  "ref_duration_sec": 8.0,
+  "n_trials": 20,
+  "base_jd3_loss_db": 10.679,
+  "best_opt_loss_db": 10.559,
+  "improvement_db": 0.12,
+  "best_params": {
+    "RT": 0.5089,
+    "RL": 1.2076,
+    "RF0": 104.7055,
+    "CL": 0.3317,
+    "scale_x": 0.9819,
+    "scale_y": 0.9687,
+    "palate_h_scale": 1.0262
+  },
+  "elapsed_sec": 225.5
+}
