@@ -1,5 +1,5 @@
-# @cd-meta {"inputs":["none","text"],"interactive":false,"default_button":"Adim 1 Baslat","input_hint":"Ornek: trials=100 (bos birakilirsa 100 deneme)"}
-name: Adim 1 - TensorTract2 ve 17 Sabit Optimizasyonu
+# @cd-meta {"inputs":["none","text"],"interactive":false,"default_button":"Adim 1 Baslat","input_hint":"Ornek: trials=80 (bos birakilirsa 80 deneme, ~5-7 dk)"}
+name: Adim 1 - TensorTract2 ve Sabit Anatomi Optimizasyonu
 
 permissions:
   contents: write
@@ -8,7 +8,7 @@ on:
   workflow_dispatch:
     inputs:
       user_input:
-        description: 'Istege bagli ayarlar (orn: trials=100)'
+        description: 'Istege bagli ayarlar (orn: trials=80)'
         required: false
         default: ''
       mode:
@@ -27,158 +27,57 @@ jobs:
       - name: Depoyu cek
         uses: actions/checkout@v4
 
-      - name: Kaggle CLI kur
-        run: pip install -q kaggle
+      - name: Bagimliliklari kur (Hizli CPU)
+        run: |
+          pip install -q torch torchaudio --index-url https://download.pytorch.org/whl/cpu
+          pip install -q vocaltractlab-cython tensortract2 optuna datasets soundfile librosa matplotlib
 
-      - name: Kaggle GPU uzerinde Adim 1 calistir
+      - name: TensorTract2 ve Sabit Anatomi Optimizasyonu
         env:
-          KAGGLE_API_TOKEN: ${{ secrets.KAGGLE_API_TOKEN }}
-          KAGGLE_USERNAME: ${{ secrets.KAGGLE_USERNAME }}
-          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-          GITHUB_REPOSITORY: ${{ github.repository }}
           USER_INPUT: ${{ github.event.inputs.user_input }}
         run: |
-          mkdir -p ~/.kaggle out_bundle kaggle_job results
-          printf '%s' "$KAGGLE_API_TOKEN" > ~/.kaggle/access_token
-          chmod 600 ~/.kaggle/access_token
-
+          mkdir -p out_bundle results
           python3 - << 'PYEOF'
-          import os, json, time, random, zipfile, subprocess, datetime, textwrap, urllib.request, urllib.error
+          import os, sys, json, time, shutil, subprocess, datetime, traceback
+          import xml.etree.ElementTree as ET
+          import numpy as np
+          import soundfile as sf
+          import librosa
+          import optuna
+          import matplotlib
+          matplotlib.use("Agg")
+          import matplotlib.pyplot as plt
+          from datasets import load_dataset
+          import vocaltractlab_cython as vtl
+          from tensortract2 import TensorTract2
 
-          now_tr = (datetime.datetime.now(datetime.timezone.utc) + datetime.timedelta(hours=3)).strftime("%H:%M:%S")
-          k_token = os.environ.get("KAGGLE_API_TOKEN", "").strip()
-          k_user = os.environ.get("KAGGLE_USERNAME", "").strip()
-          gh_token = os.environ["GITHUB_TOKEN"]
-          repo = os.environ["GITHUB_REPOSITORY"]
+          optuna.logging.set_verbosity(optuna.logging.WARNING)
+          t0 = time.perf_counter()
           raw_in = os.environ.get("USER_INPUT", "").strip()
 
-          n_trials = 100
+          n_trials = 80
           for part in raw_in.replace("|", " ").split():
               if part.lower().startswith("trials="):
                   try:
-                      n_trials = max(20, min(400, int(part.split("=", 1)[1])))
+                      n_trials = max(20, min(300, int(part.split("=", 1)[1])))
                   except Exception:
                       pass
 
-          gh_headers = {
-              "Authorization": f"Bearer {gh_token}",
-              "Accept": "application/vnd.github+json",
-              "User-Agent": "KomutPaneli-Step1"
-          }
-
-          def gh_api(method, path, data=None, extra=None):
-              h = dict(gh_headers)
-              if extra:
-                  h.update(extra)
-              url = path if path.startswith("http") else f"https://api.github.com/repos/{repo}{path}"
-              req = urllib.request.Request(url, data=data, headers=h, method=method)
-              with urllib.request.urlopen(req, timeout=60) as r:
-                  return r.read()
-
-          def kaggle_status(slug_name):
-              try:
-                  url = f"https://www.kaggle.com/api/v1/kernels/status?userName={k_user}&kernelSlug={slug_name}"
-                  req = urllib.request.Request(url, headers={
-                      "Authorization": f"Bearer {k_token}",
-                      "User-Agent": "KomutPaneli-Step1"
-                  })
-                  with urllib.request.urlopen(req, timeout=20) as r:
-                      return json.loads(r.read().decode())
-              except Exception:
-                  return {}
-
-          try:
-              rel = json.loads(gh_api("GET", "/releases/tags/_cmd_inbox"))
-          except Exception:
-              body = json.dumps({"tag_name": "_cmd_inbox", "name": "Komut Paneli Inbox", "prerelease": True}).encode()
-              rel = json.loads(gh_api("POST", "/releases", data=body, extra={"Content-Type": "application/json"}))
-
-          upload_base = rel["upload_url"].split("{")[0]
-          rand_id = str(random.randint(100000, 999999))
-          slug = f"seslab-step1-{rand_id}"
-          cb_zip = f"kaggle_step1_{rand_id}.zip"
-
-          meta = {
-              "id": f"{k_user}/{slug}",
-              "title": f"Seslab Step1 Anatomy {rand_id}",
-              "code_file": "script.py",
-              "language": "python",
-              "kernel_type": "script",
-              "is_private": True,
-              "enable_gpu": True,
-              "enable_tpu": False,
-              "enable_internet": True,
-              "dataset_sources": [],
-              "competition_sources": [],
-              "kernel_sources": []
-          }
-          with open("kaggle_job/kernel-metadata.json", "w", encoding="utf-8") as f:
-              json.dump(meta, f, indent=2)
-
-          script_template = '''
-          import os, sys, json, time, shutil, zipfile, subprocess, datetime, urllib.request, traceback
-          import xml.etree.ElementTree as ET
-
-          t0 = time.perf_counter()
-          os.makedirs("res_pkg", exist_ok=True)
-          UPLOAD_BASE = __UPLOAD_BASE__
-          GH_TOKEN = __GH_TOKEN__
-          ZIP_NAME = __ZIP_NAME__
-          SLUG = __SLUG__
-          N_TRIALS = __N_TRIALS__
-
-          def upload_package():
-              with zipfile.ZipFile(ZIP_NAME, "w", zipfile.ZIP_DEFLATED) as zf:
-                  for fn in os.listdir("res_pkg"):
-                      zf.write(os.path.join("res_pkg", fn), fn)
-              with open(ZIP_NAME, "rb") as f:
-                  payload = f.read()
-              req = urllib.request.Request(
-                  UPLOAD_BASE + "?name=" + ZIP_NAME,
-                  data=payload,
-                  method="POST",
-                  headers={
-                      "Authorization": "Bearer " + GH_TOKEN,
-                      "Content-Type": "application/zip",
-                      "User-Agent": "Kaggle-Step1-Callback"
-                  }
-              )
-              urllib.request.urlopen(req, timeout=180).read()
-
-          def write_error(title, msg):
+          def save_error(title, msg):
               now_tr = (datetime.datetime.now(datetime.timezone.utc) + datetime.timedelta(hours=3)).strftime("%H:%M:%S")
               out = {
                   "status": "error",
                   "title": title,
                   "summary": str(msg)[:450],
-                  "details": {"Slug": SLUG},
+                  "details": {"Asama": "Adim 1 (GitHub Actions CPU)"},
                   "notify": True,
                   "timestamp": f"{now_tr} (TR)"
               }
-              with open("res_pkg/result.json", "w", encoding="utf-8") as f:
+              with open("out_bundle/result.json", "w", encoding="utf-8") as f:
                   json.dump(out, f, ensure_ascii=False, indent=2)
-              upload_package()
 
           try:
-              subprocess.check_call([
-                  sys.executable, "-m", "pip", "install", "-q",
-                  "vocaltractlab-cython", "tensortract2", "optuna", "datasets", "soundfile", "librosa"
-              ])
-
-              import numpy as np
-              import soundfile as sf
-              import librosa
-              import optuna
-              import matplotlib
-              matplotlib.use("Agg")
-              import matplotlib.pyplot as plt
-              from datasets import load_dataset
-              import vocaltractlab_cython as vtl
-              from tensortract2 import TensorTract2
-
-              optuna.logging.set_verbosity(optuna.logging.WARNING)
-
-              # 1) antalia-voice-corpus veri setinden ilk temiz ~8-12 sn ses parcasini cek
+              # 1) antalia-voice-corpus icinden ilk temiz ~7-10 sn ses parcasini cek
               ds = load_dataset("cloud0day3/antalia-voice-corpus", split="train", streaming=True)
               clips = []
               texts = []
@@ -194,16 +93,16 @@ jobs:
                   if dur < 1.5 or dur > 10.0:
                       continue
                   clips.append(arr)
-                  texts.append(str(row.get("text", ""))[:80])
+                  texts.append(str(row.get("text", ""))[:90])
                   total_sec += dur
-                  if total_sec >= 8.0:
+                  if total_sec >= 7.0:
                       break
 
               if not clips:
-                  raise RuntimeError("antalia-voice-corpus icinden uygun ses klibi cekilemedi.")
+                  raise RuntimeError("antalia-voice-corpus icinden uygun klip cekilemedi.")
 
               ref_audio = np.concatenate(clips)
-              ref_wav = "res_pkg/ref_orijinal.wav"
+              ref_wav = "out_bundle/ref_orijinal.wav"
               sf.write(ref_wav, ref_audio, sr_target)
 
               # 2) TensorTract2 ile 30 dinamik VTL parametresi cikar
@@ -220,7 +119,7 @@ jobs:
                   with open(base_mot_path, "w", encoding="utf-8") as f:
                       f.write(str(motor_obj))
 
-              # 3) Speaker XML olusturma ve izole VTL sentezi
+              # 3) Speaker XML olusturma ve izole subprocess VTL sentezi
               orig_backup = "JD3_orig_backup.speaker"
               shutil.copyfile(vtl.DEFAULT_SPEAKER_PATH, orig_backup)
               with open(orig_backup, "r", encoding="utf-8") as f:
@@ -271,7 +170,7 @@ jobs:
                   mb = librosa.power_to_db(librosa.feature.melspectrogram(y=yb, sr=sr_target, n_mels=80))
                   return float(np.mean(np.abs(ma - mb)))
 
-              vtl_before_wav = "res_pkg/vtl_once_jd3.wav"
+              vtl_before_wav = "out_bundle/vtl_once_jd3.wav"
               vtl.motor_file_to_audio_file(base_mot_path, vtl_before_wav)
               base_loss = mel_distance(ref_wav, vtl_before_wav)
 
@@ -300,14 +199,14 @@ jobs:
                   return loss
 
               study = optuna.create_study(direction="minimize")
-              study.optimize(eval_trial, n_trials=N_TRIALS, timeout=1800)
+              study.optimize(eval_trial, n_trials=n_trials, timeout=600)
 
               best_params = study.best_params
               best_loss = float(study.best_value)
-              opt_spk_path = "res_pkg/antalia_opt.speaker"
+              opt_spk_path = "out_bundle/antalia_opt.speaker"
               build_speaker_xml(opt_spk_path, best_params)
 
-              vtl_after_wav = "res_pkg/vtl_sonra_opt.wav"
+              vtl_after_wav = "out_bundle/vtl_sonra_opt.wav"
               synth_with_speaker(opt_spk_path, vtl_after_wav)
 
               hist = [t.value for t in study.trials if t.value is not None and t.value < 900]
@@ -322,7 +221,7 @@ jobs:
               ax.set_ylabel("Mel-Spektrogram L1 Kaybi (dB)")
               ax.legend()
               plt.tight_layout()
-              plt.savefig("res_pkg/step1_karsilastirma.png", dpi=140)
+              plt.savefig("out_bundle/step1_karsilastirma.png", dpi=140)
               plt.close(fig)
 
               dt = round(time.perf_counter() - t0, 1)
@@ -336,15 +235,14 @@ jobs:
                   "best_opt_mel_loss_db": round(best_loss, 3),
                   "improvement_db": round(base_loss - best_loss, 3),
                   "best_params": {k: round(float(v), 4) for k, v in best_params.items()},
-                  "elapsed_sec": dt,
-                  "slug": SLUG
+                  "elapsed_sec": dt
               }
-              with open("res_pkg/step1_anatomy.json", "w", encoding="utf-8") as f:
+              with open("out_bundle/step1_anatomy.json", "w", encoding="utf-8") as f:
                   json.dump(summary_data, f, ensure_ascii=False, indent=2)
 
               out = {
                   "status": "ok",
-                  "title": "Adim 1 Tamamlandi: Sabit Anatomi Optimize Edildi",
+                  "title": "Adim 1 Tamamlandi (GitHub CPU)",
                   "summary": f"Mel kaybi {base_loss:.2f} dB -> {best_loss:.2f} dB dustu ({len(study.trials)} deneme, {dt} sn). Sonuclar depoya kaydedildi.",
                   "details": {
                       "Veri Seti": "antalia-voice-corpus",
@@ -358,85 +256,10 @@ jobs:
                   "notify_message": f"Adim 1 bitti! Mel kaybi {base_loss:.2f} -> {best_loss:.2f} dB",
                   "timestamp": f"{now_tr} (TR)"
               }
-              with open("res_pkg/result.json", "w", encoding="utf-8") as f:
+              with open("out_bundle/result.json", "w", encoding="utf-8") as f:
                   json.dump(out, f, ensure_ascii=False, indent=2)
-              upload_package()
           except Exception:
-              write_error("Adim 1 Calisma Hatasi", traceback.format_exc()[-420:])
-          '''
-
-          script_code = textwrap.dedent(script_template).lstrip()
-          script_code = (
-              script_code
-              .replace("__UPLOAD_BASE__", json.dumps(upload_base))
-              .replace("__GH_TOKEN__", json.dumps(gh_token))
-              .replace("__ZIP_NAME__", json.dumps(cb_zip))
-              .replace("__SLUG__", json.dumps(slug))
-              .replace("__N_TRIALS__", str(n_trials))
-          )
-          with open("kaggle_job/script.py", "w", encoding="utf-8") as f:
-              f.write(script_code)
-
-          push = subprocess.run(["kaggle", "kernels", "push", "-p", "kaggle_job"], capture_output=True, text=True)
-          if push.returncode != 0:
-              out = {
-                  "status": "error",
-                  "title": "Kaggle Push Hatasi",
-                  "summary": (push.stderr or push.stdout).strip()[:400],
-                  "details": {"Slug": slug},
-                  "notify": True,
-                  "timestamp": f"{now_tr} (TR)"
-              }
-              with open("out_bundle/result.json", "w", encoding="utf-8") as f:
-                  json.dump(out, f, ensure_ascii=False, indent=2)
-              raise SystemExit(0)
-
-          found = False
-          for poll_i in range(360):
-              time.sleep(10)
-              rel_now = json.loads(gh_api("GET", "/releases/tags/_cmd_inbox"))
-              for asset in rel_now.get("assets", []):
-                  if asset["name"] == cb_zip:
-                      raw = gh_api("GET", f"/releases/assets/{asset['id']}", extra={"Accept": "application/octet-stream"})
-                      with open(cb_zip, "wb") as f:
-                          f.write(raw)
-                      with zipfile.ZipFile(cb_zip, "r") as zf:
-                          zf.extractall("out_bundle")
-                      try:
-                          gh_api("DELETE", f"/releases/assets/{asset['id']}")
-                      except Exception:
-                          pass
-                      found = True
-                      break
-              if found:
-                  break
-              if poll_i % 6 == 5:
-                  st = kaggle_status(slug)
-                  if st.get("status") == "error":
-                      out = {
-                          "status": "error",
-                          "title": "Kaggle GPU Gorevi Hata Verdi",
-                          "summary": st.get("failureMessage") or "Kaggle cekirdegi hata ile sonlandi.",
-                          "details": {"Slug": slug, "Kaggle Durum": str(st)},
-                          "notify": True,
-                          "timestamp": f"{now_tr} (TR)"
-                      }
-                      with open("out_bundle/result.json", "w", encoding="utf-8") as f:
-                          json.dump(out, f, ensure_ascii=False, indent=2)
-                      found = True
-                      break
-
-          if not found:
-              out = {
-                  "status": "error",
-                  "title": "Kaggle Zaman Asimi (60 dk)",
-                  "summary": "Kaggle GPU gorevi 60 dakika icinde geri bildirim gondermedi.",
-                  "details": {"Slug": slug},
-                  "notify": True,
-                  "timestamp": f"{now_tr} (TR)"
-              }
-              with open("out_bundle/result.json", "w", encoding="utf-8") as f:
-                  json.dump(out, f, ensure_ascii=False, indent=2)
+              save_error("Adim 1 Calisma Hatasi", traceback.format_exc()[-420:])
           PYEOF
 
           cp -f out_bundle/result.json results/step1_last_run.json || true
@@ -448,7 +271,7 @@ jobs:
           git config user.name "Seslab Bot"
           git config user.email "bot@seslab.local"
           git add results/
-          git diff --cached --quiet || git commit -m "Update Step 1 anatomy optimization results"
+          git diff --cached --quiet || git commit -m "Update Step 1 anatomy optimization results (CPU)"
           git push
 
       - name: Sonucu yukle
