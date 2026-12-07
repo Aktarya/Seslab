@@ -127,7 +127,7 @@ jobs:
               motor_list = tt2.speech_to_motor(ref_wav)
               motor_obj = motor_list[0] if isinstance(motor_list, list) else motor_list
 
-              base_mot_path = "base_motor.txt"
+              base_mot_path = os.path.abspath("out_bundle/base_motor.txt")
               if hasattr(motor_obj, "save"):
                   motor_obj.save(base_mot_path)
               elif hasattr(motor_obj, "to_file"):
