@@ -1,0 +1,12 @@
+{
+  "gpu": "Tesla T4",
+  "epochs": 60,
+  "train_clips": 193,
+  "val_clips": 6,
+  "final_train_mel_l1": 0.5758,
+  "val_vtl_mel_l1": 1.9057,
+  "val_refiner_mel_l1": 0.5373,
+  "ckpt_mb": 13.86,
+  "elapsed_min": 44.5,
+  "timestamp": "02:41:29 (TR)"
+}

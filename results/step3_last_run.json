@@ -1,0 +1,16 @@
+{
+  "status": "ok",
+  "title": "Adim 3 Bitti: Refiner Egitildi (60 Epoch)",
+  "summary": "Val Mel kaybi 1.9057 -> 0.5373 dustu (44.5 dk, Tesla T4).",
+  "details": {
+    "GPU": "Tesla T4",
+    "Epoch": "60",
+    "Val VTL Mel L1": "1.9057",
+    "Val Refiner Mel L1": "0.5373",
+    "Model Boyutu": "13.86 MB",
+    "Sure": "44.5 dk"
+  },
+  "notify": true,
+  "notify_message": "Refiner egitimi bitti! Val Mel: 1.9057 -> 0.5373",
+  "timestamp": "02:41:34 (TR)"
+}
