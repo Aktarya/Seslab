@@ -1,10 +1,10 @@
 {
   "status": "error",
   "title": "Adim 1 Calisma Hatasi",
-  "summary": "                      ~~~~~~~~~~~~~~^^^^^^^^\n  File \"/usr/lib/python3.14/asyncio/tasks.py\", line 799, in gather\n    loop = events.get_event_loop()\n  File \"/usr/lib/python3.14/asyncio/events.py\", line 715, in get_event_loop\n    raise RuntimeError('There is no current event loop in thread %r.'\n                       % threading.current_thread().name)\nRuntimeError: There is no current event loop in thread 'MainThread'.\n",
+  "summary": "ted_example\n    return schema.encode_example(obj) if obj is not None else None\n           ^^^^^^^^^^^^^^^^^^^^^^^^^^\n  File \"/opt/hostedtoolcache/Python/3.11.18/x64/lib/python3.11/site-packages/datasets/features/audio.py\", line 110, in encode_example\n    raise ImportError(\"To support encoding audio data, please install 'torchcodec'.\") from err\nImportError: To support encoding audio data, please install 'torchcodec'.\n",
   "details": {
     "Asama": "Adim 1 (GitHub Actions CPU)"
   },
   "notify": true,
-  "timestamp": "21:39:18 (TR)"
+  "timestamp": "21:44:55 (TR)"
 }
