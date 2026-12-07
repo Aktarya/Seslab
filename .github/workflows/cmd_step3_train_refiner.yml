@@ -1,0 +1,310 @@
+# @cd-meta {"inputs":["none","text"],"interactive":false,"default_button":"Refiner Egit","input_hint":"Ornek: epochs=60 (bos birakilirsa 60 epoch, Kaggle GPU)"}
+name: Adim 3 - Refiner YZ Egitimi (Kaggle GPU)
+
+permissions:
+  contents: write
+
+on:
+  workflow_dispatch:
+    inputs:
+      user_input:
+        description: 'Egitim ayarlari (orn: epochs=60)'
+        required: false
+        default: ''
+      mode:
+        description: 'Calisma modu'
+        required: false
+        default: 'once'
+      run_tag:
+        description: 'Eslesme etiketi'
+        required: false
+        default: ''
+
+jobs:
+  execute-command:
+    runs-on: ubuntu-latest
+    timeout-minutes: 260
+    steps:
+      - name: Depoyu cek
+        uses: actions/checkout@v4
+
+      - name: Kaggle CLI kur
+        run: pip install -q kaggle
+
+      - name: Kaggle GPU uzerinde Refiner egit (Direct Callback)
+        env:
+          KAGGLE_API_TOKEN: ${{ secrets.KAGGLE_API_TOKEN }}
+          KAGGLE_USERNAME: ${{ secrets.KAGGLE_USERNAME }}
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GITHUB_REPOSITORY: ${{ github.repository }}
+          USER_INPUT: ${{ github.event.inputs.user_input }}
+        run: |
+          mkdir -p ~/.kaggle out_bundle kaggle_job results
+          printf '%s' "$KAGGLE_API_TOKEN" > ~/.kaggle/access_token
+          chmod 600 ~/.kaggle/access_token
+
+          python3 - << 'PYEOF'
+          import os, json, time, random, zipfile, subprocess, datetime, textwrap, urllib.request, urllib.error
+
+          now_tr = (datetime.datetime.now(datetime.timezone.utc) + datetime.timedelta(hours=3)).strftime("%H:%M:%S")
+          k_token = os.environ.get("KAGGLE_API_TOKEN", "").strip()
+          k_user = os.environ.get("KAGGLE_USERNAME", "").strip()
+          gh_token = os.environ["GITHUB_TOKEN"]
+          repo = os.environ["GITHUB_REPOSITORY"]
+          raw_in = os.environ.get("USER_INPUT", "").strip()
+
+          epochs = 60
+          for part in raw_in.replace("|", " ").split():
+              if part.lower().startswith("epochs="):
+                  try:
+                      epochs = max(5, min(200, int(part.split("=", 1)[1])))
+                  except Exception:
+                      pass
+
+          gh_headers = {
+              "Authorization": f"Bearer {gh_token}",
+              "Accept": "application/vnd.github+json",
+              "User-Agent": "Seslab-Step3"
+          }
+
+          def gh_api(method, path, data=None, extra=None):
+              h = dict(gh_headers)
+              if extra:
+                  h.update(extra)
+              url = path if path.startswith("http") else f"https://api.github.com/repos/{repo}{path}"
+              req = urllib.request.Request(url, data=data, headers=h, method=method)
+              with urllib.request.urlopen(req, timeout=180) as r:
+                  return r.read()
+
+          def kaggle_status(slug_name):
+              try:
+                  url = f"https://www.kaggle.com/api/v1/kernels/status?userName={k_user}&kernelSlug={slug_name}"
+                  req = urllib.request.Request(url, headers={
+                      "Authorization": f"Bearer {k_token}",
+                      "User-Agent": "Seslab-Step3"
+                  })
+                  with urllib.request.urlopen(req, timeout=20) as r:
+                      return json.loads(r.read().decode())
+              except Exception:
+                  return {}
+
+          try:
+              rel = json.loads(gh_api("GET", "/releases/tags/_cmd_inbox"))
+          except Exception:
+              body = json.dumps({"tag_name": "_cmd_inbox", "name": "Komut Paneli Inbox", "prerelease": True}).encode()
+              rel = json.loads(gh_api("POST", "/releases", data=body, extra={"Content-Type": "application/json"}))
+
+          upload_base = rel["upload_url"].split("{")[0]
+          rand_id = str(random.randint(100000, 999999))
+          slug = f"seslab-refiner-{rand_id}"
+          cb_zip = f"kaggle_refiner_{rand_id}.zip"
+
+          meta = {
+              "id": f"{k_user}/{slug}",
+              "title": f"Seslab Refiner Train {rand_id}",
+              "code_file": "script.py",
+              "language": "python",
+              "kernel_type": "script",
+              "is_private": True,
+              "enable_gpu": True,
+              "enable_tpu": False,
+              "enable_internet": True,
+              "dataset_sources": [],
+              "competition_sources": [],
+              "kernel_sources": []
+          }
+          with open("kaggle_job/kernel-metadata.json", "w", encoding="utf-8") as f:
+              json.dump(meta, f, indent=2)
+
+          k_template = '''
+          import os, sys, json, zipfile, subprocess, datetime, traceback, urllib.request
+
+          UPLOAD_BASE = __UPLOAD_BASE__
+          GH_TOKEN = __GH_TOKEN__
+          ZIP_NAME = __ZIP_NAME__
+          SLUG = __SLUG__
+          EPOCHS = __EPOCHS__
+          REPO = __REPO__
+
+          os.makedirs("out_refiner", exist_ok=True)
+
+          def upload_zip():
+              with zipfile.ZipFile(ZIP_NAME, "w", zipfile.ZIP_DEFLATED) as zf:
+                  for fn in os.listdir("out_refiner"):
+                      zf.write(os.path.join("out_refiner", fn), fn)
+              with open(ZIP_NAME, "rb") as f:
+                  payload = f.read()
+              req = urllib.request.Request(
+                  UPLOAD_BASE + "?name=" + ZIP_NAME,
+                  data=payload,
+                  method="POST",
+                  headers={
+                      "Authorization": "Bearer " + GH_TOKEN,
+                      "Content-Type": "application/zip",
+                      "User-Agent": "Kaggle-Refiner-Callback"
+                  }
+              )
+              urllib.request.urlopen(req, timeout=300).read()
+
+          try:
+              train_url = f"https://raw.githubusercontent.com/{REPO}/main/scripts/train_refiner.py"
+              req = urllib.request.Request(train_url, headers={"User-Agent": "Kaggle-Refiner"})
+              with urllib.request.urlopen(req, timeout=60) as r, open("train_refiner.py", "wb") as f:
+                  f.write(r.read())
+
+              subprocess.check_call([
+                  sys.executable, "train_refiner.py",
+                  "--epochs", str(EPOCHS),
+                  "--out-dir", "out_refiner"
+              ])
+
+              with open("out_refiner/step3_train_summary.json", "r", encoding="utf-8") as f:
+                  s = json.load(f)
+
+              now_tr = (datetime.datetime.now(datetime.timezone.utc) + datetime.timedelta(hours=3)).strftime("%H:%M:%S")
+              res = {
+                  "status": "ok",
+                  "title": f"Adim 3 Bitti: Refiner Egitildi ({EPOCHS} Epoch)",
+                  "summary": f"Val Mel kaybi {s['val_vtl_mel_l1']} -> {s['val_refiner_mel_l1']} dustu ({s['elapsed_min']} dk, {s['gpu']}).",
+                  "details": {
+                      "GPU": s["gpu"],
+                      "Epoch": str(s["epochs"]),
+                      "Val VTL Mel L1": str(s["val_vtl_mel_l1"]),
+                      "Val Refiner Mel L1": str(s["val_refiner_mel_l1"]),
+                      "Model Boyutu": f"{s['ckpt_mb']} MB",
+                      "Sure": f"{s['elapsed_min']} dk"
+                  },
+                  "notify": True,
+                  "notify_message": f"Refiner egitimi bitti! Val Mel: {s['val_vtl_mel_l1']} -> {s['val_refiner_mel_l1']}",
+                  "timestamp": f"{now_tr} (TR)"
+              }
+              with open("out_refiner/result.json", "w", encoding="utf-8") as f:
+                  json.dump(res, f, ensure_ascii=False, indent=2)
+              upload_zip()
+          except Exception:
+              now_tr = (datetime.datetime.now(datetime.timezone.utc) + datetime.timedelta(hours=3)).strftime("%H:%M:%S")
+              err = {
+                  "status": "error",
+                  "title": "Adim 3 Kaggle Egitim Hatasi",
+                  "summary": traceback.format_exc()[-450:],
+                  "details": {"Slug": SLUG},
+                  "notify": True,
+                  "timestamp": f"{now_tr} (TR)"
+              }
+              with open("out_refiner/result.json", "w", encoding="utf-8") as f:
+                  json.dump(err, f, ensure_ascii=False, indent=2)
+              upload_zip()
+          '''
+
+          k_code = (
+              textwrap.dedent(k_template).lstrip()
+              .replace("__UPLOAD_BASE__", json.dumps(upload_base))
+              .replace("__GH_TOKEN__", json.dumps(gh_token))
+              .replace("__ZIP_NAME__", json.dumps(cb_zip))
+              .replace("__SLUG__", json.dumps(slug))
+              .replace("__EPOCHS__", str(epochs))
+              .replace("__REPO__", json.dumps(repo))
+          )
+          with open("kaggle_job/script.py", "w", encoding="utf-8") as f:
+              f.write(k_code)
+
+          push = subprocess.run(["kaggle", "kernels", "push", "-p", "kaggle_job"], capture_output=True, text=True)
+          if push.returncode != 0:
+              out = {
+                  "status": "error",
+                  "title": "Kaggle Push Hatasi",
+                  "summary": (push.stderr or push.stdout).strip()[:400],
+                  "details": {"Slug": slug},
+                  "notify": True,
+                  "timestamp": f"{now_tr} (TR)"
+              }
+              with open("out_bundle/result.json", "w", encoding="utf-8") as f:
+                  json.dump(out, f, ensure_ascii=False, indent=2)
+              raise SystemExit(0)
+
+          # Maksimum 4 saat bekle (Kaggle GPU kuyrugu + egitim)
+          found = False
+          for poll_i in range(1440):
+              time.sleep(10)
+              rel_now = json.loads(gh_api("GET", "/releases/tags/_cmd_inbox"))
+              for asset in rel_now.get("assets", []):
+                  if asset["name"] == cb_zip:
+                      raw = gh_api("GET", f"/releases/assets/{asset['id']}", extra={"Accept": "application/octet-stream"})
+                      with open(cb_zip, "wb") as f:
+                          f.write(raw)
+                      with zipfile.ZipFile(cb_zip, "r") as zf:
+                          zf.extractall("out_bundle")
+                      try:
+                          gh_api("DELETE", f"/releases/assets/{asset['id']}")
+                      except Exception:
+                          pass
+                      found = True
+                      break
+              if found:
+                  break
+              if poll_i % 6 == 5:
+                  st = kaggle_status(slug)
+                  if st.get("status") == "error":
+                      out = {
+                          "status": "error",
+                          "title": "Kaggle Refiner Gorevi Hata Verdi",
+                          "summary": st.get("failureMessage") or "Kaggle cekirdegi hata ile sonlandi.",
+                          "details": {"Slug": slug, "Kaggle Durum": str(st)},
+                          "notify": True,
+                          "timestamp": f"{now_tr} (TR)"
+                      }
+                      with open("out_bundle/result.json", "w", encoding="utf-8") as f:
+                          json.dump(out, f, ensure_ascii=False, indent=2)
+                      found = True
+                      break
+
+          if not found:
+              out = {
+                  "status": "error",
+                  "title": "Kaggle Zaman Asimi (4 saat)",
+                  "summary": "Kaggle GPU gorevi 4 saat icinde geri bildirim gondermedi.",
+                  "details": {"Slug": slug},
+                  "notify": True,
+                  "timestamp": f"{now_tr} (TR)"
+              }
+              with open("out_bundle/result.json", "w", encoding="utf-8") as f:
+                  json.dump(out, f, ensure_ascii=False, indent=2)
+          else:
+              # Model agirligini refiner-v1 Release altina yukle (boyutu koru)
+              ckpt = "out_bundle/refiner_gen.pt"
+              if os.path.isfile(ckpt):
+                  try:
+                      r_rel = json.loads(gh_api("GET", "/releases/tags/refiner-v1"))
+                  except Exception:
+                      b = json.dumps({"tag_name": "refiner-v1", "name": "Seslab Refiner Modeli (v1)", "prerelease": True}).encode()
+                      r_rel = json.loads(gh_api("POST", "/releases", data=b, extra={"Content-Type": "application/json"}))
+                  for a in r_rel.get("assets", []):
+                      if a["name"] == "refiner_gen.pt":
+                          try:
+                              gh_api("DELETE", f"/releases/assets/{a['id']}")
+                          except Exception:
+                              pass
+                  up_base = r_rel["upload_url"].split("{")[0]
+                  with open(ckpt, "rb") as f:
+                      gh_api("POST", f"{up_base}?name=refiner_gen.pt", data=f.read(), extra={"Content-Type": "application/octet-stream"})
+                  # Artifact boyutunu kucuk tutmak icin .pt'yi out_bundle'dan cikar (Release'te guvende)
+                  os.remove(ckpt)
+          PYEOF
+
+          cp -f out_bundle/result.json results/step3_last_run.json || true
+          [ -f out_bundle/step3_train_summary.json ] && cp -f out_bundle/step3_train_summary.json results/step3_train_summary.json || true
+
+      - name: Sonucu depoya kaydet
+        run: |
+          git config user.name "Seslab Bot"
+          git config user.email "bot@seslab.local"
+          git add results/
+          git diff --cached --quiet || git commit -m "Update Step 3 Refiner training results"
+          git push
+
+      - name: Sonucu yukle
+        uses: actions/upload-artifact@v4
+        with:
+          name: command-result
+          path: out_bundle/
+          retention-days: 1
