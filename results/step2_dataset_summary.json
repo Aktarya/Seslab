@@ -1,0 +1,13 @@
+{
+  "dataset": "cloud0day3/antalia-voice-corpus",
+  "speaker": "results/antalia_opt.speaker",
+  "target_minutes": 50.0,
+  "actual_minutes": 50.2,
+  "total_clips": 199,
+  "failed_clips": 0,
+  "archive_name": "seslab_vtl_dataset_50m.tar.gz",
+  "archive_mb": 234.79,
+  "release_tag": "dataset-v1",
+  "download_url": "https://github.com/Aktarya/Seslab/releases/download/dataset-v1/seslab_vtl_dataset_50m.tar.gz",
+  "elapsed_min": 131.15
+}

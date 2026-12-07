@@ -1,0 +1,21 @@
+{
+  "status": "ok",
+  "title": "Adim 2 Bitti: 50.2 dk Veri Paketi Hazir!",
+  "summary": "199 klip islendi (234.8 MB) ve dataset-v1 Release alanina yuklendi. Adim 3 egitime hazir.",
+  "details": {
+    "Islenen Klip": "199 (hatali: 0)",
+    "Toplam Sure": "50.20 dk",
+    "Paket Boyutu": "234.8 MB",
+    "Konusmaci": "results/antalia_opt.speaker",
+    "Calisma Suresi": "131.2 dk"
+  },
+  "download_urls": [
+    {
+      "label": "Veri Paketini Indir (234.8 MB)",
+      "url": "https://github.com/Aktarya/Seslab/releases/download/dataset-v1/seslab_vtl_dataset_50m.tar.gz"
+    }
+  ],
+  "notify": true,
+  "notify_message": "Adim 2 tamamlandi: 199 klip (50.2 dk) hazir!",
+  "timestamp": "01:46:46 (TR)"
+}
