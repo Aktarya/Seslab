@@ -1,10 +1,10 @@
 {
   "status": "error",
   "title": "Adim 1 Calisma Hatasi",
-  "summary": "3.11.18/x64/lib/python3.11/site-packages/torchaudio/__init__.py\", line 86, in load\n    return load_with_torchcodec(\n           ^^^^^^^^^^^^^^^^^^^^^\n  File \"/opt/hostedtoolcache/Python/3.11.18/x64/lib/python3.11/site-packages/torchaudio/_torchcodec.py\", line 84, in load_with_torchcodec\n    raise ImportError(\nImportError: TorchCodec is required for load_with_torchcodec. Please install torchcodec to use this function.\n",
+  "summary": ", in <module>\n  File \"/opt/hostedtoolcache/Python/3.11.18/x64/lib/python3.11/site-packages/target_approximation/core.py\", line 1001, in save\n    make_path( file_path )\n  File \"/opt/hostedtoolcache/Python/3.11.18/x64/lib/python3.11/site-packages/target_approximation/utils.py\", line 164, in make_path\n    os.makedirs(\n  File \"<frozen os>\", line 225, in makedirs\nFileNotFoundError: [Errno 2] No such file or directory: ''\n",
   "details": {
     "Asama": "Adim 1 (GitHub Actions CPU)"
   },
   "notify": true,
-  "timestamp": "22:00:44 (TR)"
+  "timestamp": "22:06:06 (TR)"
 }
