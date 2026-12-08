@@ -104,7 +104,7 @@ class STFTAndMel(nn.Module):
 
     def istft(self, log_mag: torch.Tensor, phase_cos: torch.Tensor, phase_sin: torch.Tensor, length: int) -> torch.Tensor:
         with torch.amp.autocast("cuda", enabled=False):
-            mag = torch.exp(torch.clamp(log_mag.float(), min=-11.5, max=6.0))
+            mag = torch.exp(torch.clamp(log_mag.float(), min=-11.5, max=4.5))
             norm = torch.sqrt(phase_cos.float().pow(2) + phase_sin.float().pow(2) + 1e-7)
             real = mag * (phase_cos.float() / norm)
             imag = mag * (phase_sin.float() / norm)
@@ -190,7 +190,8 @@ class VocosProGenerator(nn.Module):
         x = self.norm_out(x.transpose(1, 2))
         out = self.head(x).transpose(1, 2)  # (B, 1539, T)
         delta_mag, p_cos, p_sin = out.chunk(3, dim=1)
-        # Residual: VTL log-genligi + ogrenilen insan dokusu farki
+        # Residual: VTL log-genligi + yumusak sinirli (tanh) insan dokusu farki
+        delta_mag = 5.0 * torch.tanh(delta_mag / 5.0)
         log_mag = vtl_log_mag + delta_mag
         wav = self.stft.istft(log_mag, p_cos, p_sin, length=wav_len)
         return torch.clamp(wav, -1.0, 1.0).unsqueeze(1)
@@ -342,27 +343,31 @@ class SeslabNPZDataset(Dataset):
         self.items = []
         for p in clip_paths:
             d = np.load(p)
-            real = d["real_int16"].astype(np.float32) / 32768.0
-            vtl = d["vtl_int16"].astype(np.float32) / 32768.0
-            mot = d["motor30_f16"].astype(np.float32)
-            n_f = min(len(mot), len(real) // HOP_LENGTH, len(vtl) // HOP_LENGTH)
+            real_i16 = d["real_int16"]
+            vtl_i16 = d["vtl_int16"]
+            mot_f16 = d["motor30_f16"]
+            n_f = min(len(mot_f16), len(real_i16) // HOP_LENGTH, len(vtl_i16) // HOP_LENGTH)
             if n_f >= seg_frames + 2:
-                self.items.append((real[: n_f * HOP_LENGTH], vtl[: n_f * HOP_LENGTH], mot[:n_f]))
+                self.items.append((real_i16[: n_f * HOP_LENGTH].copy(), vtl_i16[: n_f * HOP_LENGTH].copy(), mot_f16[:n_f].copy()))
+        # 50dk (~193 klip) -> 6x, 5 saat (~1050 klip) -> 2x
+        self.crops_per_clip = 6 if len(self.items) < 400 else 2
 
     def __len__(self):
-        return len(self.items) * 6
+        return len(self.items) * self.crops_per_clip
 
     def __getitem__(self, idx):
-        real, vtl, mot = self.items[idx % len(self.items)]
-        n_f = len(mot)
+        real_i16, vtl_i16, mot_f16 = self.items[idx % len(self.items)]
+        n_f = len(mot_f16)
         start_f = random.randint(0, n_f - self.seg_frames)
         s0 = start_f * HOP_LENGTH
         s1 = s0 + self.seg_samples
-        mot_seg = (mot[start_f : start_f + self.seg_frames] - self.m_mean) / self.m_std
+        real_seg = real_i16[s0:s1].astype(np.float32) / 32768.0
+        vtl_seg = vtl_i16[s0:s1].astype(np.float32) / 32768.0
+        mot_seg = (mot_f16[start_f : start_f + self.seg_frames].astype(np.float32) - self.m_mean) / self.m_std
         return (
-            torch.from_numpy(vtl[s0:s1].copy()),
+            torch.from_numpy(vtl_seg),
             torch.from_numpy(mot_seg.T.copy()),
-            torch.from_numpy(real[s0:s1].copy()),
+            torch.from_numpy(real_seg),
         )
 
 
@@ -389,6 +394,7 @@ def update_ema(ema_model, src_model, decay=0.999):
 def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("--dataset-url", default="")
+    parser.add_argument("--dataset-tag", default="")
     parser.add_argument("--data-dir", default="work_vocos_data")
     parser.add_argument("--out-dir", default="out_vocos_pro")
     parser.add_argument("--epochs", type=int, default=300)
@@ -397,6 +403,8 @@ def main():
     parser.add_argument("--seg-frames", type=int, default=96)
     parser.add_argument("--lr", type=float, default=3e-4)
     parser.add_argument("--max-minutes", type=float, default=85.0)
+    parser.add_argument("--resume-url", default="")
+    parser.add_argument("--backup-release", default="")
     args = parser.parse_args()
 
     t0 = time.perf_counter()
@@ -410,33 +418,55 @@ def main():
     batch_size = args.batch_size if n_gpus >= 2 else min(args.batch_size, 32)
     print(f"Vocos-Pro | Device: {gpu_name} | batch={batch_size} | seg_frames={args.seg_frames} (~{args.seg_frames*HOP_LENGTH/SR:.2f}s)", flush=True)
 
-    # 1) dataset-v2 (Pro sabitli) varsa onu indir, yoksa dataset-v1
+    # 1) Coklu parca (dataset-5h) veya tekli veri paketi indir
     clips_dir = os.path.join(args.data_dir, "clips")
-    used_ds_url = args.dataset_url
+    used_ds_url = args.dataset_url or args.dataset_tag or DEFAULT_DATASET_V2
+    gh_token_env = os.environ.get("GH_TOKEN", "")
+    repo_env = os.environ.get("REPO", "Aktarya/Seslab")
+
+    def download_and_extract(url, tag_name=""):
+        tp = os.path.join(args.data_dir, "dl_part.tar.gz")
+        print(f"Downloading dataset part: {url}", flush=True)
+        req = urllib.request.Request(url, headers={"User-Agent": "Seslab-Vocos-Pro"})
+        with urllib.request.urlopen(req, timeout=300) as r, open(tp, "wb") as f:
+            while True:
+                ch = r.read(1024 * 1024)
+                if not ch:
+                    break
+                f.write(ch)
+        with tarfile.open(tp, "r:gz") as tf:
+            tf.extractall(args.data_dir)
+        os.remove(tp)
+
     if not os.path.isdir(clips_dir) or not glob.glob(os.path.join(clips_dir, "*.npz")):
-        tar_path = os.path.join(args.data_dir, "dataset.tar.gz")
-        candidates = [args.dataset_url] if args.dataset_url else [DEFAULT_DATASET_V2, DEFAULT_DATASET_V1]
         downloaded = False
-        for cand in candidates:
+        if args.dataset_tag:
             try:
-                print(f"Trying dataset: {cand}", flush=True)
-                req = urllib.request.Request(cand, headers={"User-Agent": "Seslab-Vocos-Pro"})
-                with urllib.request.urlopen(req, timeout=300) as r, open(tar_path, "wb") as f:
-                    while True:
-                        chunk = r.read(1024 * 1024)
-                        if not chunk:
-                            break
-                        f.write(chunk)
-                used_ds_url = cand
-                downloaded = True
-                break
+                rel_api = f"https://api.github.com/repos/{repo_env}/releases/tags/{args.dataset_tag}"
+                hdrs = {"Accept": "application/vnd.github+json", "User-Agent": "Seslab-Vocos-Pro"}
+                if gh_token_env:
+                    hdrs["Authorization"] = f"Bearer {gh_token_env}"
+                rel_j = json.loads(urllib.request.urlopen(urllib.request.Request(rel_api, headers=hdrs), timeout=60).read().decode())
+                tar_assets = sorted([a for a in rel_j.get("assets", []) if a["name"].endswith(".tar.gz")], key=lambda x: x["name"])
+                if tar_assets:
+                    for a in tar_assets:
+                        download_and_extract(a["browser_download_url"])
+                    used_ds_url = f"release:{args.dataset_tag} ({len(tar_assets)} parts)"
+                    downloaded = True
             except Exception as e:
-                print(f"Dataset fallback ({cand}): {e}", flush=True)
+                print(f"Release tag ({args.dataset_tag}) fallback: {e}", flush=True)
+        if not downloaded:
+            candidates = [args.dataset_url] if args.dataset_url else [DEFAULT_DATASET_V2, DEFAULT_DATASET_V1]
+            for cand in candidates:
+                try:
+                    download_and_extract(cand)
+                    used_ds_url = cand
+                    downloaded = True
+                    break
+                except Exception as e:
+                    print(f"Dataset fallback ({cand}): {e}", flush=True)
         if not downloaded:
             raise RuntimeError("Veri paketi indirilemedi.")
-        with tarfile.open(tar_path, "r:gz") as tf:
-            tf.extractall(args.data_dir)
-        os.remove(tar_path)
 
     all_clips = sorted(glob.glob(os.path.join(clips_dir, "*.npz")))
     val_clips = all_clips[-6:]
@@ -448,6 +478,17 @@ def main():
     stft_fn = STFTAndMel().to(device)
     mrstft_fn = MultiResSTFTLoss().to(device)
     gen_raw = VocosProGenerator(in_channels=N_MELS + 30, dim=768, intermediate_dim=2048, num_layers=12).to(device)
+    if args.resume_url:
+        try:
+            r_path = os.path.join(args.data_dir, "resume_ckpt.pt")
+            req_r = urllib.request.Request(args.resume_url, headers={"User-Agent": "Seslab-Vocos-Pro"})
+            with urllib.request.urlopen(req_r, timeout=300) as r, open(r_path, "wb") as f:
+                f.write(r.read())
+            ck = torch.load(r_path, map_location="cpu", weights_only=False)
+            gen_raw.load_state_dict(ck["state_dict"], strict=False)
+            print(f"Resume checkpoint yuklendi: {args.resume_url}", flush=True)
+        except Exception as e:
+            print(f"Resume yukleme uyarisi (sifirdan baslaniyor): {e}", flush=True)
     ema_gen = copy.deepcopy(gen_raw).eval()
     mpd_raw = MultiPeriodDiscriminator().to(device)
     mrd_raw = MultiResolutionDiscriminator().to(device)
@@ -566,6 +607,22 @@ def main():
                     "num_layers": 12,
                     "epoch": epoch,
                 }, os.path.join(args.out_dir, "vocos_pro_gen.pt"))
+                if args.backup_release and gh_token_env and epoch % 50 == 0:
+                    try:
+                        r_api = f"https://api.github.com/repos/{repo_env}/releases/tags/{args.backup_release}"
+                        hdrs = {"Authorization": f"Bearer {gh_token_env}", "Accept": "application/vnd.github+json", "User-Agent": "Seslab-Vocos-Pro"}
+                        rj = json.loads(urllib.request.urlopen(urllib.request.Request(r_api, headers=hdrs), timeout=60).read().decode())
+                        for a in rj.get("assets", []):
+                            if a["name"] == "vocos_pro_gen.pt":
+                                urllib.request.urlopen(urllib.request.Request(f"https://api.github.com/repos/{repo_env}/releases/assets/{a['id']}", method="DELETE", headers=hdrs), timeout=60)
+                        ub = rj["upload_url"].split("{")[0]
+                        with open(os.path.join(args.out_dir, "vocos_pro_gen.pt"), "rb") as bf:
+                            bdata = bf.read()
+                        up_hdrs = {"Authorization": f"Bearer {gh_token_env}", "Content-Type": "application/octet-stream", "User-Agent": "Seslab-Vocos-Pro"}
+                        urllib.request.urlopen(urllib.request.Request(f"{ub}?name=vocos_pro_gen.pt", data=bdata, method="POST", headers=up_hdrs), timeout=300)
+                        print(f"[Canli Yedek] Epoch {epoch} modeli {args.backup_release} surumune yuklendi.", flush=True)
+                    except Exception as be:
+                        print(f"[Canli Yedek Uyarisi] {be}", flush=True)
                 gc.collect()
 
     # 3) EMA modeliyle gorulmemis dogrulama klibi testi
