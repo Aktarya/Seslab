@@ -1,0 +1,288 @@
+# @cd-meta {"inputs":["none","text"],"interactive":false,"default_button":"50 dk Pro Yenile (~6 dk)","input_hint":"Bos birakabilirsiniz (dataset-v1'i yeni Pro sabitle 4 cekirdekte yeniler)"}
+name: Adim 2 (Pro) - 50 dk VTL Hizli Yeniden Sentez
+
+permissions:
+  contents: write
+
+on:
+  workflow_dispatch:
+    inputs:
+      user_input:
+        description: 'Istege bagli not'
+        required: false
+        default: ''
+      mode:
+        description: 'Calisma modu'
+        required: false
+        default: 'once'
+      run_tag:
+        description: 'Eslesme etiketi'
+        required: false
+        default: ''
+
+jobs:
+  execute-command:
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - name: Depoyu cek
+        uses: actions/checkout@v4
+
+      - name: Python 3.11 kur
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+
+      - name: Bagimliliklari kur (Sadece VTL + SciPy)
+        run: pip install -q vocaltractlab-cython scipy numpy
+
+      - name: 199 klibi Pro sabitle 4 cekirdekte yeniden sentezle
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GITHUB_REPOSITORY: ${{ github.repository }}
+        run: |
+          mkdir -p out_bundle results work_re/in work_re/out/clips
+          python3 - << 'PYEOF'
+          import os, sys, glob, json, time, wave, shutil, tarfile, subprocess, datetime, traceback, urllib.request
+          from concurrent.futures import ThreadPoolExecutor, as_completed
+          import threading
+          import numpy as np
+          from scipy.signal import resample_poly
+          import vocaltractlab_cython as vtl
+
+          t0 = time.perf_counter()
+          gh_token = os.environ["GITHUB_TOKEN"]
+          repo = os.environ["GITHUB_REPOSITORY"]
+
+          def gh_api(method, path, data=None, extra=None):
+              h = {
+                  "Authorization": f"Bearer {gh_token}",
+                  "Accept": "application/vnd.github+json",
+                  "User-Agent": "Seslab-Step2-Pro"
+              }
+              if extra:
+                  h.update(extra)
+              url = path if path.startswith("http") else f"https://api.github.com/repos/{repo}{path}"
+              req = urllib.request.Request(url, data=data, headers=h, method=method)
+              with urllib.request.urlopen(req, timeout=300) as r:
+                  return r.read()
+
+          def save_error(title, msg):
+              now_tr = (datetime.datetime.now(datetime.timezone.utc) + datetime.timedelta(hours=3)).strftime("%H:%M:%S")
+              out = {
+                  "status": "error",
+                  "title": title,
+                  "summary": str(msg)[:450],
+                  "details": {"Asama": "Adim 2 Pro Yeniden Sentez"},
+                  "notify": True,
+                  "timestamp": f"{now_tr} (TR)"
+              }
+              with open("out_bundle/result.json", "w", encoding="utf-8") as f:
+                  json.dump(out, f, ensure_ascii=False, indent=2)
+
+          try:
+              opt_spk = os.path.abspath("results/antalia_opt.speaker")
+              if not os.path.isfile(opt_spk):
+                  raise RuntimeError("results/antalia_opt.speaker bulunamadi!")
+
+              # 1) dataset-v1 paketini indir ve ac
+              ds_url = f"https://github.com/{repo}/releases/download/dataset-v1/seslab_vtl_dataset_50m.tar.gz"
+              tar_in = "work_re/in/dataset_v1.tar.gz"
+              req = urllib.request.Request(ds_url, headers={"User-Agent": "Seslab-Step2-Pro"})
+              with urllib.request.urlopen(req, timeout=300) as r, open(tar_in, "wb") as f:
+                  while True:
+                      chunk = r.read(1024 * 1024)
+                      if not chunk:
+                          break
+                      f.write(chunk)
+              with tarfile.open(tar_in, "r:gz") as tf:
+                  tf.extractall("work_re/in")
+              os.remove(tar_in)
+
+              clip_files = sorted(glob.glob("work_re/in/clips/*.npz"))
+              if not clip_files:
+                  raise RuntimeError("dataset-v1 icinde klip bulunamadi.")
+
+              # 2) 4 paralel izole VTL worker paketi (yeni Pro speaker ile)
+              pkg_src = os.path.dirname(os.path.abspath(vtl.__file__))
+              n_workers = 4
+              worker_roots = []
+              worker_locks = [threading.Lock() for _ in range(n_workers)]
+              for w in range(n_workers):
+                  wroot = os.path.abspath(f"work_re/wpkg_{w}")
+                  wdest = os.path.join(wroot, "vocaltractlab_cython")
+                  shutil.copytree(pkg_src, wdest, dirs_exist_ok=True)
+                  shutil.copyfile(opt_spk, os.path.join(wdest, "resources", "JD3.speaker"))
+                  worker_roots.append(wroot)
+
+              vtl_header = (
+                  "# Motor series for VocalTractLab (Pro resynthesis)\n"
+                  "# Glottis + Vocal tract parameters\n"
+                  "# Step: 110 samples (~2.5 ms at 44100 Hz)\n"
+                  "# Line 1: 11 glottis\n"
+                  "# Line 2: 19 tract\n"
+                  "#\n"
+              )
+              sr_vtl = float(vtl.get_constants()["sr_internal"])
+              hop = 256
+              sr_target = 24000
+              sr_frames = sr_target / float(hop)  # 93.75 Hz
+
+              def load_wav_24k(path):
+                  with wave.open(path, "rb") as wf:
+                      sr_w = wf.getframerate()
+                      raw = wf.readframes(wf.getnframes())
+                  y = np.frombuffer(raw, dtype=np.int16).astype(np.float32) / 32768.0
+                  if sr_w == 44100:
+                      y = resample_poly(y, 80, 147).astype(np.float32)
+                  return y
+
+              def process_clip(idx, path):
+                  wid = idx % n_workers
+                  d = np.load(path)
+                  real_i16 = d["real_int16"]
+                  mot30 = d["motor30_f16"].astype(np.float32)  # (T_f, 30): [0..18]=tract, [19..29]=glottis
+                  n_f = len(mot30)
+                  n_vtl = max(10, int(round(n_f * (sr_vtl / sr_frames))))
+                  x_old = np.linspace(0.0, 1.0, n_f)
+                  x_new = np.linspace(0.0, 1.0, n_vtl)
+
+                  t_mat = np.stack([np.interp(x_new, x_old, mot30[:, c]) for c in range(19)], axis=1)
+                  g_mat = np.stack([np.interp(x_new, x_old, mot30[:, 19 + c]) for c in range(11)], axis=1)
+
+                  mot_path = os.path.abspath(f"work_re/mot_{idx}.txt")
+                  wav_path = os.path.abspath(f"work_re/vtl_{idx}.wav")
+                  with open(mot_path, "w", encoding="utf-8") as mf:
+                      mf.write(vtl_header)
+                      mf.write("Geometric glottis\n")
+                      mf.write(f"{n_vtl}\n")
+                      for i in range(n_vtl):
+                          mf.write(" ".join(f"{v:.5g}" for v in g_mat[i]) + "\n")
+                          mf.write(" ".join(f"{v:.5g}" for v in t_mat[i]) + "\n")
+
+                  env = dict(os.environ)
+                  env["PYTHONPATH"] = worker_roots[wid] + (":" + env["PYTHONPATH"] if env.get("PYTHONPATH") else "")
+                  cmd = f"import vocaltractlab_cython as vtl; vtl.motor_file_to_audio_file({json.dumps(mot_path)}, {json.dumps(wav_path)})"
+                  with worker_locks[wid]:
+                      try:
+                          subprocess.run([sys.executable, "-c", cmd], env=env, check=True, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=60)
+                          vtl_24k = load_wav_24k(wav_path)
+                      finally:
+                          for fp in (mot_path, wav_path):
+                              if os.path.exists(fp):
+                                  os.remove(fp)
+
+                  vtl_24k = vtl_24k / (np.max(np.abs(vtl_24k)) + 1e-6) * 0.95
+                  L = min(len(real_i16), len(vtl_24k))
+                  n_out_f = min(len(mot30), L // hop)
+                  L = n_out_f * hop
+                  out_npz = os.path.join("work_re/out/clips", os.path.basename(path))
+                  np.savez_compressed(
+                      out_npz,
+                      real_int16=real_i16[:L],
+                      vtl_int16=np.clip(vtl_24k[:L] * 32767.0, -32768, 32767).astype(np.int16),
+                      motor30_f16=d["motor30_f16"][:n_out_f]
+                  )
+                  return L / float(sr_target)
+
+              total_sec = 0.0
+              ok_count = 0
+              fail_count = 0
+              with ThreadPoolExecutor(max_workers=n_workers) as ex:
+                  futs = {ex.submit(process_clip, i, p): p for i, p in enumerate(clip_files)}
+                  for fut in as_completed(futs):
+                      try:
+                          total_sec += fut.result()
+                          ok_count += 1
+                      except Exception:
+                          fail_count += 1
+
+              # 3) Paketi dataset-v2 Release'e yukle
+              if os.path.isfile("work_re/in/manifest.json"):
+                  shutil.copyfile("work_re/in/manifest.json", "work_re/out/manifest.json")
+              shutil.copyfile(opt_spk, "work_re/out/antalia_opt.speaker")
+
+              asset_name = "seslab_vtl_dataset_50m_pro.tar.gz"
+              tar_out = os.path.join("work_re", asset_name)
+              with tarfile.open(tar_out, "w:gz") as tf:
+                  tf.add("work_re/out/clips", arcname="clips")
+                  if os.path.isfile("work_re/out/manifest.json"):
+                      tf.add("work_re/out/manifest.json", arcname="manifest.json")
+                  tf.add("work_re/out/antalia_opt.speaker", arcname="antalia_opt.speaker")
+
+              tar_mb = os.path.getsize(tar_out) / (1024.0 * 1024.0)
+              tag_name = "dataset-v2"
+              try:
+                  rel = json.loads(gh_api("GET", f"/releases/tags/{tag_name}"))
+              except Exception:
+                  b = json.dumps({"tag_name": tag_name, "name": "Seslab VTL Veri Seti (v2 - Pro Sabit)", "prerelease": True}).encode()
+                  rel = json.loads(gh_api("POST", "/releases", data=b, extra={"Content-Type": "application/json"}))
+
+              for a in rel.get("assets", []):
+                  if a["name"] == asset_name:
+                      try:
+                          gh_api("DELETE", f"/releases/assets/{a['id']}")
+                      except Exception:
+                          pass
+
+              up_base = rel["upload_url"].split("{")[0]
+              with open(tar_out, "rb") as f:
+                  up_resp = json.loads(gh_api("POST", f"{up_base}?name={asset_name}", data=f.read(), extra={"Content-Type": "application/gzip"}))
+              dl_url = up_resp.get("browser_download_url", "")
+
+              dt_min = round((time.perf_counter() - t0) / 60.0, 2)
+              now_tr = (datetime.datetime.now(datetime.timezone.utc) + datetime.timedelta(hours=3)).strftime("%H:%M:%S")
+              summary = {
+                  "source_dataset": "dataset-v1/seslab_vtl_dataset_50m.tar.gz",
+                  "speaker": "results/antalia_opt.speaker (500-trial CMA-ES Pro)",
+                  "ok_clips": ok_count,
+                  "failed_clips": fail_count,
+                  "total_minutes": round(total_sec / 60.0, 2),
+                  "archive_name": asset_name,
+                  "archive_mb": round(tar_mb, 2),
+                  "release_tag": tag_name,
+                  "download_url": dl_url,
+                  "elapsed_min": dt_min,
+                  "timestamp": f"{now_tr} (TR)"
+              }
+              with open("out_bundle/step2_pro_summary.json", "w", encoding="utf-8") as f:
+                  json.dump(summary, f, ensure_ascii=False, indent=2)
+
+              out = {
+                  "status": "ok",
+                  "title": f"50 dk Pro Veri Seti Hazir ({ok_count} Klip)",
+                  "summary": f"199 klip yeni Pro sabitle {dt_min} dk icinde yeniden sentezlendi ({tar_mb:.1f} MB) -> dataset-v2.",
+                  "details": {
+                      "Klip": f"{ok_count} (hatali: {fail_count})",
+                      "Sure": f"{total_sec/60.0:.2f} dk",
+                      "Boyut": f"{tar_mb:.1f} MB",
+                      "Islem Suresi": f"{dt_min} dk"
+                  },
+                  "download_urls": [{"label": f"Pro Veri Paketi ({tar_mb:.1f} MB)", "url": dl_url}] if dl_url else [],
+                  "notify": True,
+                  "notify_message": f"50 dk Pro veri seti hazir ({dt_min} dk) -> dataset-v2!",
+                  "timestamp": f"{now_tr} (TR)"
+              }
+              with open("out_bundle/result.json", "w", encoding="utf-8") as f:
+                  json.dump(out, f, ensure_ascii=False, indent=2)
+          except Exception:
+              save_error("Adim 2 Pro Yenileme Hatasi", traceback.format_exc()[-420:])
+          PYEOF
+
+          cp -f out_bundle/result.json results/step2_pro_last_run.json || true
+          [ -f out_bundle/step2_pro_summary.json ] && cp -f out_bundle/step2_pro_summary.json results/step2_pro_summary.json || true
+
+      - name: Sonucu depoya kaydet
+        run: |
+          git config user.name "Seslab Bot"
+          git config user.email "bot@seslab.local"
+          git add results/
+          git diff --cached --quiet || git commit -m "Update Step 2 Pro resynthesized 50m dataset summary"
+          git push
+
+      - name: Sonucu yukle
+        uses: actions/upload-artifact@v4
+        with:
+          name: command-result
+          path: out_bundle/
+          retention-days: 1
