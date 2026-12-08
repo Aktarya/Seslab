@@ -1,0 +1,13 @@
+{
+  "source_dataset": "dataset-v1/seslab_vtl_dataset_50m.tar.gz",
+  "speaker": "results/antalia_opt.speaker (500-trial CMA-ES Pro)",
+  "ok_clips": 199,
+  "failed_clips": 0,
+  "total_minutes": 50.14,
+  "archive_name": "seslab_vtl_dataset_50m_pro.tar.gz",
+  "archive_mb": 233.68,
+  "release_tag": "dataset-v2",
+  "download_url": "https://github.com/Aktarya/Seslab/releases/download/dataset-v2/seslab_vtl_dataset_50m_pro.tar.gz",
+  "elapsed_min": 41.87,
+  "timestamp": "15:57:34 (TR)"
+}
