@@ -1,10 +1,10 @@
 {
   "status": "error",
   "title": "Vocos-Pro Kaggle Egitim Hatasi",
-  "summary": "    ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^\n    ...<2 lines>...\n        \"--out-dir\", \"out_vocos_pro\"\n        ^^^^^^^^^^^^^^^^^^^^^^^^^^^^\n    ])\n    ^^\n  File \"/usr/lib/python3.13/subprocess.py\", line 420, in check_call\n    raise CalledProcessError(retcode, cmd)\nsubprocess.CalledProcessError: Command '['/usr/bin/python3', 'train_vocos_pro.py', '--epochs', '300', '--max-minutes', '85', '--out-dir', 'out_vocos_pro']' returned non-zero exit status 1.\n",
+  "summary": "     ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^\n    ...<2 lines>...\n        \"--out-dir\", \"out_vocos_pro\"\n        ^^^^^^^^^^^^^^^^^^^^^^^^^^^^\n    ])\n    ^^\n  File \"/usr/lib/python3.13/subprocess.py\", line 420, in check_call\n    raise CalledProcessError(retcode, cmd)\nsubprocess.CalledProcessError: Command '['/usr/bin/python3', 'train_vocos_pro.py', '--epochs', '300', '--max-minutes', '85', '--out-dir', 'out_vocos_pro']' died with <Signals.SIGKILL: 9>.\n",
   "details": {
-    "Slug": "seslab-vocos-pro-205257"
+    "Slug": "seslab-vocos-pro-191291"
   },
   "notify": true,
-  "timestamp": "16:09:31 (TR)"
+  "timestamp": "23:47:25 (TR)"
 }
