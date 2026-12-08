@@ -1,10 +1,17 @@
 {
-  "status": "error",
-  "title": "Vocos-Pro Kaggle Egitim Hatasi",
-  "summary": "     ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^\n    ...<2 lines>...\n        \"--out-dir\", \"out_vocos_pro\"\n        ^^^^^^^^^^^^^^^^^^^^^^^^^^^^\n    ])\n    ^^\n  File \"/usr/lib/python3.13/subprocess.py\", line 420, in check_call\n    raise CalledProcessError(retcode, cmd)\nsubprocess.CalledProcessError: Command '['/usr/bin/python3', 'train_vocos_pro.py', '--epochs', '300', '--max-minutes', '85', '--out-dir', 'out_vocos_pro']' died with <Signals.SIGKILL: 9>.\n",
+  "status": "ok",
+  "title": "Vocos-Pro Bitti (270 Epoch)",
+  "summary": "Val Mel: 1.6389 -> 0.5331 (85.17 dk, 2x Tesla T4, VRAM: 5.1 GB).",
   "details": {
-    "Slug": "seslab-vocos-pro-191291"
+    "GPU": "2x Tesla T4",
+    "VRAM / GPU": "5.1 GB",
+    "Epoch": "270",
+    "Val VTL Mel": "1.6389",
+    "Val Vocos-Pro Mel": "0.5331",
+    "Model Boyutu": "153.61 MB",
+    "Sure": "85.17 dk"
   },
   "notify": true,
-  "timestamp": "23:47:25 (TR)"
+  "notify_message": "Vocos-Pro bitti! Val Mel: 1.6389 -> 0.5331",
+  "timestamp": "01:43:12 (TR)"
 }
