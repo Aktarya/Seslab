@@ -14,6 +14,7 @@ import datetime
 import glob
 import json
 import math
+import gc
 import os
 os.environ.setdefault("PYTORCH_CUDA_ALLOC_CONF", "expandable_segments:True")
 import random
@@ -392,7 +393,7 @@ def main():
     parser.add_argument("--out-dir", default="out_vocos_pro")
     parser.add_argument("--epochs", type=int, default=300)
     parser.add_argument("--warmup-epochs", type=int, default=10)
-    parser.add_argument("--batch-size", type=int, default=32)
+    parser.add_argument("--batch-size", type=int, default=64)
     parser.add_argument("--seg-frames", type=int, default=96)
     parser.add_argument("--lr", type=float, default=3e-4)
     parser.add_argument("--max-minutes", type=float, default=85.0)
@@ -406,7 +407,7 @@ def main():
     device = torch.device("cuda" if use_cuda else "cpu")
     n_gpus = torch.cuda.device_count() if use_cuda else 0
     gpu_name = f"{n_gpus}x {torch.cuda.get_device_name(0)}" if n_gpus else "CPU"
-    batch_size = args.batch_size if n_gpus >= 2 else min(args.batch_size, 16)
+    batch_size = args.batch_size if n_gpus >= 2 else min(args.batch_size, 32)
     print(f"Vocos-Pro | Device: {gpu_name} | batch={batch_size} | seg_frames={args.seg_frames} (~{args.seg_frames*HOP_LENGTH/SR:.2f}s)", flush=True)
 
     # 1) dataset-v2 (Pro sabitli) varsa onu indir, yoksa dataset-v1
@@ -442,7 +443,7 @@ def main():
     train_clips = all_clips[:-6]
     m_mean, m_std = compute_motor_stats(train_clips)
     train_ds = SeslabNPZDataset(train_clips, m_mean, m_std, seg_frames=args.seg_frames)
-    loader = DataLoader(train_ds, batch_size=batch_size, shuffle=True, drop_last=True, num_workers=2, pin_memory=use_cuda)
+    loader = DataLoader(train_ds, batch_size=batch_size, shuffle=True, drop_last=True, num_workers=0, pin_memory=False)
 
     stft_fn = STFTAndMel().to(device)
     mrstft_fn = MultiResSTFTLoss().to(device)
@@ -550,6 +551,22 @@ def main():
             vram_gb = (torch.cuda.max_memory_allocated() / (1024 ** 3)) if use_cuda else 0.0
             el_m = (time.perf_counter() - t0) / 60.0
             print(f"Epoch {epoch:3d}/{args.epochs} | Mel={mel_hist[-1]:.4f} | MR-STFT={stft_hist[-1]:.4f} | VRAM={vram_gb:.2f}GB | {el_m:.1f}dk", flush=True)
+            if epoch % 25 == 0:
+                torch.save({
+                    "arch": "VocosProGenerator",
+                    "state_dict": {k: v.detach().cpu() for k, v in ema_gen.state_dict().items()},
+                    "m_mean": m_mean,
+                    "m_std": m_std,
+                    "sr": SR,
+                    "hop_length": HOP_LENGTH,
+                    "n_fft": N_FFT,
+                    "n_mels": N_MELS,
+                    "dim": 768,
+                    "intermediate_dim": 2048,
+                    "num_layers": 12,
+                    "epoch": epoch,
+                }, os.path.join(args.out_dir, "vocos_pro_gen.pt"))
+                gc.collect()
 
     # 3) EMA modeliyle gorulmemis dogrulama klibi testi
     ema_gen.eval()
