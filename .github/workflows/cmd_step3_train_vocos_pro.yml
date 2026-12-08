@@ -102,6 +102,7 @@ jobs:
           UPLOAD_BASE = __UPLOAD_BASE__
           GH_TOKEN = __GH_TOKEN__
           ZIP_NAME = __ZIP_NAME__
+          CLAIM_NAME = __CLAIM_NAME__
           SLUG = __SLUG__
           EPOCHS = __EPOCHS__
           REPO = __REPO__
@@ -127,6 +128,27 @@ jobs:
               urllib.request.urlopen(req, timeout=300).read()
 
           try:
+              # Cift egitim kilidi: ayni is akisindan baska bir oturum basladiysa hemen cik
+              creq = urllib.request.Request(
+                  f"https://api.github.com/repos/{REPO}/releases/tags/_cmd_inbox",
+                  headers={"Authorization": "Bearer " + GH_TOKEN, "Accept": "application/vnd.github+json", "User-Agent": "Kaggle-Vocos-Pro"}
+              )
+              rel_chk = json.loads(urllib.request.urlopen(creq, timeout=30).read().decode())
+              if any(a.get("name") == CLAIM_NAME for a in rel_chk.get("assets", [])):
+                  print(f"Baska bir oturum ({CLAIM_NAME}) egitimi zaten aldi, GPU harcamadan cikiliyor.", flush=True)
+                  sys.exit(0)
+              try:
+                  lreq = urllib.request.Request(
+                      UPLOAD_BASE + "?name=" + CLAIM_NAME,
+                      data=SLUG.encode("utf-8"),
+                      method="POST",
+                      headers={"Authorization": "Bearer " + GH_TOKEN, "Content-Type": "text/plain", "User-Agent": "Kaggle-Vocos-Pro"}
+                  )
+                  urllib.request.urlopen(lreq, timeout=30).read()
+              except Exception:
+                  print("Kilit baska oturum tarafindan alindi, GPU harcamadan cikiliyor.", flush=True)
+                  sys.exit(0)
+
               train_url = f"https://raw.githubusercontent.com/{REPO}/main/scripts/train_vocos_pro.py"
               req = urllib.request.Request(train_url, headers={"User-Agent": "Kaggle-Vocos-Pro"})
               with urllib.request.urlopen(req, timeout=60) as r, open("train_vocos_pro.py", "wb") as f:
@@ -178,6 +200,7 @@ jobs:
               upload_zip()
           '''
 
+          claim_name = f"claim_vocos_{random.randint(100000, 999999)}.txt"
           def submit_kaggle_job():
               rid = str(random.randint(100000, 999999))
               sl = f"seslab-vocos-pro-{rid}"
@@ -203,6 +226,7 @@ jobs:
                   .replace("__UPLOAD_BASE__", json.dumps(upload_base))
                   .replace("__GH_TOKEN__", json.dumps(gh_token))
                   .replace("__ZIP_NAME__", json.dumps(cz))
+                  .replace("__CLAIM_NAME__", json.dumps(claim_name))
                   .replace("__SLUG__", json.dumps(sl))
                   .replace("__EPOCHS__", str(epochs))
                   .replace("__REPO__", json.dumps(repo))
@@ -246,6 +270,12 @@ jobs:
                           gh_api("DELETE", f"/releases/assets/{asset['id']}")
                       except Exception:
                           pass
+                      for a2 in rel_now.get("assets", []):
+                          if a2["name"] == claim_name:
+                              try:
+                                  gh_api("DELETE", f"/releases/assets/{a2['id']}")
+                              except Exception:
+                                  pass
                       found = True
                       break
               if found:
