@@ -1,18 +1,35 @@
 {
+  "method": "CMA-ES ([0,1] normalized, 4-core parallel, Mel+MFCC loss)",
   "dataset": "cloud0day3/antalia-voice-corpus",
-  "ref_duration_sec": 8.0,
-  "n_trials": 20,
-  "base_jd3_loss_db": 10.679,
-  "best_opt_loss_db": 10.559,
-  "improvement_db": 0.12,
-  "best_params": {
-    "RT": 0.5089,
-    "RL": 1.2076,
-    "RF0": 104.7055,
-    "CL": 0.3317,
-    "scale_x": 0.9819,
-    "scale_y": 0.9687,
-    "palate_h_scale": 1.0262
+  "n_trials": 500,
+  "base_jd3_loss": 10.896,
+  "best_opt_loss": 10.076,
+  "improvement": 0.82,
+  "best_params_physical": {
+    "RT": 0.3279,
+    "RL": 1.3688,
+    "RF0": 86.0277,
+    "CL": 0.2025,
+    "palate_x": 0.9859,
+    "palate_z": 1.1417,
+    "palate_h": 0.9779,
+    "palate_angle": 1.0648,
+    "jaw_x": 1.1089,
+    "jaw_h": 0.96,
+    "teeth_h": 1.1083
   },
-  "elapsed_sec": 225.5
+  "best_params_norm01": {
+    "RT": 0.0507,
+    "RL": 0.4947,
+    "RF0": 0.0335,
+    "CL": 0.2291,
+    "palate_x": 0.5312,
+    "palate_z": 0.9764,
+    "palate_h": 0.4558,
+    "palate_angle": 0.6621,
+    "jaw_x": 0.8825,
+    "jaw_h": 0.4199,
+    "teeth_h": 0.7165
+  },
+  "elapsed_sec": 1184.5
 }

@@ -1,0 +1,15 @@
+{
+  "status": "ok",
+  "title": "Adim 1 Pro Bitti (500 Tur CMA-ES)",
+  "summary": "Birlesik Mel+MFCC kaybi 10.90 -> 10.08 dustu (19.7 dk). Yeni antalia_opt.speaker depoya kaydedildi.",
+  "details": {
+    "Yontem": "CMA-ES ([0,1] normalize, 4 cekirdek)",
+    "Tur Sayisi": "500",
+    "Baslangic (JD3)": "10.896",
+    "Optimize Sonuc": "10.076",
+    "Sure": "19.7 dk"
+  },
+  "notify": true,
+  "notify_message": "Adim 1 Pro (500 tur) bitti: 10.90 -> 10.08",
+  "timestamp": "14:55:33 (TR)"
+}

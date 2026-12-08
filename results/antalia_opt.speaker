@@ -3,26 +3,26 @@
   <vocal_tract_model>
     <anatomy>
       <palate>
-        <p0 x="0.1964" z="-2.3000" teeth_height="0.5000" top_teeth_width="1.0500" bottom_teeth_width="1.0500" palate_height="1.3341" palate_angle_deg="39.5000" />
-        <p1 x="0.8837" z="-2.2000" teeth_height="0.5000" top_teeth_width="1.0500" bottom_teeth_width="1.0500" palate_height="1.1802" palate_angle_deg="39.5000" />
-        <p2 x="1.7675" z="-2.0000" teeth_height="0.5000" top_teeth_width="1.0000" bottom_teeth_width="1.0000" palate_height="1.4624" palate_angle_deg="60.8000" />
-        <p3 x="2.7494" z="-1.8000" teeth_height="0.5000" top_teeth_width="1.0000" bottom_teeth_width="1.0000" palate_height="1.6420" palate_angle_deg="60.8000" />
-        <p4 x="3.4368" z="-1.6000" teeth_height="0.6000" top_teeth_width="0.8000" bottom_teeth_width="0.8000" palate_height="1.4367" palate_angle_deg="60.8000" />
-        <p5 x="4.0750" z="-1.4000" teeth_height="0.7000" top_teeth_width="0.7000" bottom_teeth_width="0.7000" palate_height="0.7184" palate_angle_deg="38.0000" />
-        <p6 x="4.4678" z="-1.1000" teeth_height="0.8000" top_teeth_width="0.6500" bottom_teeth_width="0.3000" palate_height="0.1539" palate_angle_deg="23.4000" />
-        <p7 x="4.6151" z="-0.6000" teeth_height="0.8000" top_teeth_width="0.8000" bottom_teeth_width="0.2000" palate_height="0.0000" palate_angle_deg="0.0000" />
-        <p8 x="4.6151" z="0.0000" teeth_height="0.8000" top_teeth_width="0.8500" bottom_teeth_width="0.2000" palate_height="0.0000" palate_angle_deg="0.0000" />
+        <p0 x="0.1972" z="-2.6260" teeth_height="0.5541" top_teeth_width="1.0500" bottom_teeth_width="1.0500" palate_height="1.2713" palate_angle_deg="42.0613" />
+        <p1 x="0.8873" z="-2.5118" teeth_height="0.5541" top_teeth_width="1.0500" bottom_teeth_width="1.0500" palate_height="1.1246" palate_angle_deg="42.0613" />
+        <p2 x="1.7746" z="-2.2835" teeth_height="0.5541" top_teeth_width="1.0000" bottom_teeth_width="1.0000" palate_height="1.3935" palate_angle_deg="64.7424" />
+        <p3 x="2.7605" z="-2.0551" teeth_height="0.5541" top_teeth_width="1.0000" bottom_teeth_width="1.0000" palate_height="1.5647" palate_angle_deg="64.7424" />
+        <p4 x="3.4507" z="-1.8268" teeth_height="0.6650" top_teeth_width="0.8000" bottom_teeth_width="0.8000" palate_height="1.3691" palate_angle_deg="64.7424" />
+        <p5 x="4.0915" z="-1.5984" teeth_height="0.7758" top_teeth_width="0.7000" bottom_teeth_width="0.7000" palate_height="0.6845" palate_angle_deg="40.4640" />
+        <p6 x="4.4859" z="-1.2559" teeth_height="0.8866" top_teeth_width="0.6500" bottom_teeth_width="0.3000" palate_height="0.1467" palate_angle_deg="24.9173" />
+        <p7 x="4.6338" z="-0.6850" teeth_height="0.8866" top_teeth_width="0.8000" bottom_teeth_width="0.2000" palate_height="0.0000" palate_angle_deg="0.0000" />
+        <p8 x="4.6338" z="0.0000" teeth_height="0.8866" top_teeth_width="0.8500" bottom_teeth_width="0.2000" palate_height="0.0000" palate_angle_deg="0.0000" />
       </palate>
       <jaw fulcrum_x="-6.5000" fulcrum_y="2.0000" rest_pos_x="0.0000" rest_pos_y="-1.2000" tooth_root_length="0.8000">
-        <p0 x="0.1964" z="-2.3000" teeth_height="0.5000" top_teeth_width="1.0500" bottom_teeth_width="1.0500" jaw_height="1.4530" jaw_angle_deg="69.5000" />
-        <p1 x="1.1783" z="-2.2000" teeth_height="0.5000" top_teeth_width="1.1000" bottom_teeth_width="1.1000" jaw_height="1.4530" jaw_angle_deg="69.5000" />
-        <p2 x="2.1603" z="-1.9000" teeth_height="0.5000" top_teeth_width="1.0500" bottom_teeth_width="1.0500" jaw_height="1.4530" jaw_angle_deg="69.5000" />
-        <p3 x="3.1422" z="-1.6000" teeth_height="0.5000" top_teeth_width="0.9000" bottom_teeth_width="0.9000" jaw_height="1.4530" jaw_angle_deg="69.5000" />
-        <p4 x="3.8296" z="-1.4000" teeth_height="0.5000" top_teeth_width="0.7500" bottom_teeth_width="0.7500" jaw_height="0.9687" jaw_angle_deg="42.2000" />
-        <p5 x="4.2223" z="-1.1000" teeth_height="0.5500" top_teeth_width="0.6000" bottom_teeth_width="0.7000" jaw_height="0.3875" jaw_angle_deg="35.8000" />
-        <p6 x="4.4187" z="-0.7000" teeth_height="0.6000" top_teeth_width="0.3000" bottom_teeth_width="0.8000" jaw_height="0.1259" jaw_angle_deg="31.4000" />
-        <p7 x="4.4678" z="-0.5000" teeth_height="0.7000" top_teeth_width="0.2000" bottom_teeth_width="0.9000" jaw_height="0.0000" jaw_angle_deg="0.0000" />
-        <p8 x="4.4678" z="0.0000" teeth_height="0.7000" top_teeth_width="0.2000" bottom_teeth_width="0.9000" jaw_height="0.0000" jaw_angle_deg="0.0000" />
+        <p0 x="0.2218" z="-2.3000" teeth_height="0.5541" top_teeth_width="1.0500" bottom_teeth_width="1.0500" jaw_height="1.4399" jaw_angle_deg="69.5000" />
+        <p1 x="1.3307" z="-2.2000" teeth_height="0.5541" top_teeth_width="1.1000" bottom_teeth_width="1.1000" jaw_height="1.4399" jaw_angle_deg="69.5000" />
+        <p2 x="2.4395" z="-1.9000" teeth_height="0.5541" top_teeth_width="1.0500" bottom_teeth_width="1.0500" jaw_height="1.4399" jaw_angle_deg="69.5000" />
+        <p3 x="3.5484" z="-1.6000" teeth_height="0.5541" top_teeth_width="0.9000" bottom_teeth_width="0.9000" jaw_height="1.4399" jaw_angle_deg="69.5000" />
+        <p4 x="4.3246" z="-1.4000" teeth_height="0.5541" top_teeth_width="0.7500" bottom_teeth_width="0.7500" jaw_height="0.9600" jaw_angle_deg="42.2000" />
+        <p5 x="4.7682" z="-1.1000" teeth_height="0.6096" top_teeth_width="0.6000" bottom_teeth_width="0.7000" jaw_height="0.3840" jaw_angle_deg="35.8000" />
+        <p6 x="4.9900" z="-0.7000" teeth_height="0.6650" top_teeth_width="0.3000" bottom_teeth_width="0.8000" jaw_height="0.1248" jaw_angle_deg="31.4000" />
+        <p7 x="5.0454" z="-0.5000" teeth_height="0.7758" top_teeth_width="0.2000" bottom_teeth_width="0.9000" jaw_height="0.0000" jaw_angle_deg="0.0000" />
+        <p8 x="5.0454" z="0.0000" teeth_height="0.7758" top_teeth_width="0.2000" bottom_teeth_width="0.9000" jaw_height="0.0000" jaw_angle_deg="0.0000" />
       </jaw>
       <lips width="1.3000" />
       <tongue>
@@ -1518,10 +1518,10 @@
   <glottis_models>
     <glottis_model type="Geometric glottis" selected="1">
       <static_params>
-        <param index="0" name="RT" description="Rest thickness" unit="cm" min="0.300000" max="1.000000" neutral="0.508948" />
-        <param index="1" name="RL" description="Rest length" unit="cm" min="0.500000" max="2.000000" neutral="1.207586" />
-        <param index="2" name="RF0" description="Rest f0" unit="Hz" min="50.000000" max="400.000000" neutral="104.705491" />
-        <param index="3" name="CL" description="Chink length" unit="cm" min="0.100000" max="0.500000" neutral="0.331717" />
+        <param index="0" name="RT" description="Rest thickness" unit="cm" min="0.300000" max="1.000000" neutral="0.327892" />
+        <param index="1" name="RL" description="Rest length" unit="cm" min="0.500000" max="2.000000" neutral="1.368848" />
+        <param index="2" name="RF0" description="Rest f0" unit="Hz" min="50.000000" max="400.000000" neutral="86.027658" />
+        <param index="3" name="CL" description="Chink length" unit="cm" min="0.100000" max="0.500000" neutral="0.202478" />
       </static_params>
       <control_params>
         <param index="0" name="F0" description="Fundamental frequency" unit="Hz" min="40.000000" max="600.000000" neutral="120.000000" />
