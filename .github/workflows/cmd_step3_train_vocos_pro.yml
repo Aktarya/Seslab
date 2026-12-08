@@ -95,26 +95,6 @@ jobs:
               rel = json.loads(gh_api("POST", "/releases", data=body, extra={"Content-Type": "application/json"}))
 
           upload_base = rel["upload_url"].split("{")[0]
-          rand_id = str(random.randint(100000, 999999))
-          slug = f"seslab-vocos-pro-{rand_id}"
-          cb_zip = f"kaggle_vocos_pro_{rand_id}.zip"
-
-          meta = {
-              "id": f"{k_user}/{slug}",
-              "title": f"Seslab Vocos Pro {rand_id}",
-              "code_file": "script.py",
-              "language": "python",
-              "kernel_type": "script",
-              "is_private": True,
-              "enable_gpu": True,
-              "enable_tpu": False,
-              "enable_internet": True,
-              "dataset_sources": [],
-              "competition_sources": [],
-              "kernel_sources": []
-          }
-          with open("kaggle_job/kernel-metadata.json", "w", encoding="utf-8") as f:
-              json.dump(meta, f, indent=2)
 
           k_template = '''
           import os, sys, json, zipfile, subprocess, datetime, traceback, urllib.request
@@ -198,19 +178,42 @@ jobs:
               upload_zip()
           '''
 
-          k_code = (
-              textwrap.dedent(k_template).lstrip()
-              .replace("__UPLOAD_BASE__", json.dumps(upload_base))
-              .replace("__GH_TOKEN__", json.dumps(gh_token))
-              .replace("__ZIP_NAME__", json.dumps(cb_zip))
-              .replace("__SLUG__", json.dumps(slug))
-              .replace("__EPOCHS__", str(epochs))
-              .replace("__REPO__", json.dumps(repo))
-          )
-          with open("kaggle_job/script.py", "w", encoding="utf-8") as f:
-              f.write(k_code)
+          def submit_kaggle_job():
+              rid = str(random.randint(100000, 999999))
+              sl = f"seslab-vocos-pro-{rid}"
+              cz = f"kaggle_vocos_pro_{rid}.zip"
+              meta = {
+                  "id": f"{k_user}/{sl}",
+                  "title": f"Seslab Vocos Pro {rid}",
+                  "code_file": "script.py",
+                  "language": "python",
+                  "kernel_type": "script",
+                  "is_private": True,
+                  "enable_gpu": True,
+                  "enable_tpu": False,
+                  "enable_internet": True,
+                  "dataset_sources": [],
+                  "competition_sources": [],
+                  "kernel_sources": []
+              }
+              with open("kaggle_job/kernel-metadata.json", "w", encoding="utf-8") as f:
+                  json.dump(meta, f, indent=2)
+              kc = (
+                  textwrap.dedent(k_template).lstrip()
+                  .replace("__UPLOAD_BASE__", json.dumps(upload_base))
+                  .replace("__GH_TOKEN__", json.dumps(gh_token))
+                  .replace("__ZIP_NAME__", json.dumps(cz))
+                  .replace("__SLUG__", json.dumps(sl))
+                  .replace("__EPOCHS__", str(epochs))
+                  .replace("__REPO__", json.dumps(repo))
+              )
+              with open("kaggle_job/script.py", "w", encoding="utf-8") as f:
+                  f.write(kc)
+              pr = subprocess.run(["kaggle", "kernels", "push", "-p", "kaggle_job"], capture_output=True, text=True)
+              return sl, cz, pr
 
-          push = subprocess.run(["kaggle", "kernels", "push", "-p", "kaggle_job"], capture_output=True, text=True)
+          slug, cb_zip, push = submit_kaggle_job()
+          active_zips = {cb_zip}
           if push.returncode != 0:
               out = {
                   "status": "error",
@@ -225,15 +228,19 @@ jobs:
               raise SystemExit(0)
 
           found = False
+          attempt = 1
+          max_attempts = 3
+          queued_mins = 0
           for poll_i in range(960):
               time.sleep(10)
               rel_now = json.loads(gh_api("GET", "/releases/tags/_cmd_inbox"))
               for asset in rel_now.get("assets", []):
-                  if asset["name"] == cb_zip:
+                  if asset["name"] in active_zips:
+                      hit_zip = asset["name"]
                       raw = gh_api("GET", f"/releases/assets/{asset['id']}", extra={"Accept": "application/octet-stream"})
-                      with open(cb_zip, "wb") as f:
+                      with open(hit_zip, "wb") as f:
                           f.write(raw)
-                      with zipfile.ZipFile(cb_zip, "r") as zf:
+                      with zipfile.ZipFile(hit_zip, "r") as zf:
                           zf.extractall("out_bundle")
                       try:
                           gh_api("DELETE", f"/releases/assets/{asset['id']}")
@@ -245,7 +252,21 @@ jobs:
                   break
               if poll_i % 6 == 5:
                   st = kaggle_status(slug)
-                  if st.get("status") == "error":
+                  cur_s = st.get("status", "")
+                  print(f"[poll {(poll_i+1)*10}s] attempt={attempt} slug={slug} status={cur_s}", flush=True)
+                  if cur_s == "queued":
+                      queued_mins += 1
+                      if queued_mins >= 10 and attempt < max_attempts:
+                          attempt += 1
+                          queued_mins = 0
+                          print(f"Kaggle kuyrugu 10 dk takili kaldi, yeni oturum deneniyor ({attempt}/{max_attempts})...", flush=True)
+                          new_slug, new_zip, new_push = submit_kaggle_job()
+                          if new_push.returncode == 0:
+                              slug, cb_zip = new_slug, new_zip
+                              active_zips.add(cb_zip)
+                  else:
+                      queued_mins = 0
+                  if cur_s == "error":
                       out = {
                           "status": "error",
                           "title": "Kaggle Vocos-Pro Hata Verdi",
