@@ -15,6 +15,7 @@ import glob
 import json
 import math
 import os
+os.environ.setdefault("PYTORCH_CUDA_ALLOC_CONF", "expandable_segments:True")
 import random
 import tarfile
 import time
@@ -228,13 +229,25 @@ class MultiPeriodDiscriminator(nn.Module):
         super().__init__()
         self.discs = nn.ModuleList([PeriodDiscriminator(p) for p in periods])
 
-    def forward(self, y, y_hat):
-        y_d_rs, y_d_gs, f_rs, f_gs = [], [], [], []
-        for d in self.discs:
-            yr, fr = d(y)
-            yg, fg = d(y_hat)
-            y_d_rs.append(yr); y_d_gs.append(yg); f_rs.append(fr); f_gs.append(fg)
-        return y_d_rs, y_d_gs, f_rs, f_gs
+    def forward(self, y, y_hat, mode: str = "disc"):
+        if mode == "disc":
+            loss_d = y.new_zeros(())
+            for d in self.discs:
+                yr, _ = d(y)
+                yg, _ = d(y_hat)
+                loss_d = loss_d + torch.mean((1.0 - yr) ** 2) + torch.mean(yg ** 2)
+            return loss_d.unsqueeze(0)
+        else:
+            loss_adv = y.new_zeros(())
+            loss_fm = y.new_zeros(())
+            for d in self.discs:
+                with torch.no_grad():
+                    _, fr = d(y)
+                yg, fg = d(y_hat)
+                loss_adv = loss_adv + torch.mean((1.0 - yg) ** 2)
+                for rl, gl in zip(fr, fg):
+                    loss_fm = loss_fm + torch.mean(torch.abs(rl.detach() - gl)) * 2.0
+            return loss_adv.unsqueeze(0), loss_fm.unsqueeze(0)
 
 
 class SpectrogramDiscriminator(nn.Module):
@@ -248,9 +261,9 @@ class SpectrogramDiscriminator(nn.Module):
         self.register_buffer("window", torch.hann_window(win))
         self.convs = nn.ModuleList([
             weight_norm(nn.Conv2d(1, 32, (3, 9), padding=(1, 4))),
-            weight_norm(nn.Conv2d(32, 32, (3, 9), stride=(1, 2), padding=(1, 4))),
-            weight_norm(nn.Conv2d(32, 64, (3, 9), stride=(1, 2), padding=(1, 4))),
-            weight_norm(nn.Conv2d(64, 128, (3, 9), stride=(1, 2), padding=(1, 4))),
+            weight_norm(nn.Conv2d(32, 32, (3, 9), stride=(2, 2), padding=(1, 4))),
+            weight_norm(nn.Conv2d(32, 64, (3, 9), stride=(2, 2), padding=(1, 4))),
+            weight_norm(nn.Conv2d(64, 128, (3, 9), stride=(2, 2), padding=(1, 4))),
             weight_norm(nn.Conv2d(128, 128, (3, 3), padding=(1, 1))),
         ])
         self.conv_post = weight_norm(nn.Conv2d(128, 1, (3, 3), padding=(1, 1)))
@@ -276,13 +289,25 @@ class MultiResolutionDiscriminator(nn.Module):
         super().__init__()
         self.discs = nn.ModuleList([SpectrogramDiscriminator(*r) for r in resolutions])
 
-    def forward(self, y, y_hat):
-        y_d_rs, y_d_gs, f_rs, f_gs = [], [], [], []
-        for d in self.discs:
-            yr, fr = d(y)
-            yg, fg = d(y_hat)
-            y_d_rs.append(yr); y_d_gs.append(yg); f_rs.append(fr); f_gs.append(fg)
-        return y_d_rs, y_d_gs, f_rs, f_gs
+    def forward(self, y, y_hat, mode: str = "disc"):
+        if mode == "disc":
+            loss_d = y.new_zeros(())
+            for d in self.discs:
+                yr, _ = d(y)
+                yg, _ = d(y_hat)
+                loss_d = loss_d + torch.mean((1.0 - yr) ** 2) + torch.mean(yg ** 2)
+            return loss_d.unsqueeze(0)
+        else:
+            loss_adv = y.new_zeros(())
+            loss_fm = y.new_zeros(())
+            for d in self.discs:
+                with torch.no_grad():
+                    _, fr = d(y)
+                yg, fg = d(y_hat)
+                loss_adv = loss_adv + torch.mean((1.0 - yg) ** 2)
+                for rl, gl in zip(fr, fg):
+                    loss_fm = loss_fm + torch.mean(torch.abs(rl.detach() - gl)) * 2.0
+            return loss_adv.unsqueeze(0), loss_fm.unsqueeze(0)
 
 
 def feature_loss(fmap_r, fmap_g):
@@ -367,7 +392,7 @@ def main():
     parser.add_argument("--out-dir", default="out_vocos_pro")
     parser.add_argument("--epochs", type=int, default=300)
     parser.add_argument("--warmup-epochs", type=int, default=10)
-    parser.add_argument("--batch-size", type=int, default=64)
+    parser.add_argument("--batch-size", type=int, default=32)
     parser.add_argument("--seg-frames", type=int, default=96)
     parser.add_argument("--lr", type=float, default=3e-4)
     parser.add_argument("--max-minutes", type=float, default=85.0)
@@ -381,7 +406,7 @@ def main():
     device = torch.device("cuda" if use_cuda else "cpu")
     n_gpus = torch.cuda.device_count() if use_cuda else 0
     gpu_name = f"{n_gpus}x {torch.cuda.get_device_name(0)}" if n_gpus else "CPU"
-    batch_size = args.batch_size if n_gpus >= 2 else min(args.batch_size, 32)
+    batch_size = args.batch_size if n_gpus >= 2 else min(args.batch_size, 16)
     print(f"Vocos-Pro | Device: {gpu_name} | batch={batch_size} | seg_frames={args.seg_frames} (~{args.seg_frames*HOP_LENGTH/SR:.2f}s)", flush=True)
 
     # 1) dataset-v2 (Pro sabitli) varsa onu indir, yoksa dataset-v1
@@ -423,16 +448,15 @@ def main():
     mrstft_fn = MultiResSTFTLoss().to(device)
     gen_raw = VocosProGenerator(in_channels=N_MELS + 30, dim=768, intermediate_dim=2048, num_layers=12).to(device)
     ema_gen = copy.deepcopy(gen_raw).eval()
-    mpd = MultiPeriodDiscriminator().to(device)
-    mrd = MultiResolutionDiscriminator().to(device)
+    mpd_raw = MultiPeriodDiscriminator().to(device)
+    mrd_raw = MultiResolutionDiscriminator().to(device)
 
     n_params_m = sum(p.numel() for p in gen_raw.parameters()) / 1e6
     print(f"Vocos-Pro Generator params: {n_params_m:.2f}M", flush=True)
 
     gen = nn.DataParallel(gen_raw) if n_gpus >= 2 else gen_raw
-    if n_gpus >= 2:
-        mpd = nn.DataParallel(mpd)
-        mrd = nn.DataParallel(mrd)
+    mpd = nn.DataParallel(mpd_raw) if n_gpus >= 2 else mpd_raw
+    mrd = nn.DataParallel(mrd_raw) if n_gpus >= 2 else mrd_raw
 
     opt_g = torch.optim.AdamW(gen.parameters(), lr=args.lr, betas=(0.8, 0.99), weight_decay=1e-2)
     opt_d = torch.optim.AdamW(list(mpd.parameters()) + list(mrd.parameters()), lr=args.lr, betas=(0.8, 0.99), weight_decay=1e-2)
@@ -475,11 +499,15 @@ def main():
 
             # 1) Discriminator (warmup sonrasi)
             if use_gan:
+                for p in mpd_raw.parameters():
+                    p.requires_grad_(True)
+                for p in mrd_raw.parameters():
+                    p.requires_grad_(True)
                 opt_d.zero_grad(set_to_none=True)
                 with torch.amp.autocast("cuda", enabled=use_cuda):
-                    y_pr, y_pg, _, _ = mpd(real_wav_c, fake_wav.detach())
-                    y_mr, y_mg, _, _ = mrd(real_wav_c, fake_wav.detach())
-                    loss_d = discriminator_loss(y_pr, y_pg) + discriminator_loss(y_mr, y_mg)
+                    ld_p = mpd(real_wav_c, fake_wav.detach(), mode="disc").mean()
+                    ld_m = mrd(real_wav_c, fake_wav.detach(), mode="disc").mean()
+                    loss_d = ld_p + ld_m
                 scaler_d.scale(loss_d).backward()
                 scaler_d.step(opt_d)
                 scaler_d.update()
@@ -490,11 +518,15 @@ def main():
             loss_mel = F.l1_loss(fake_mel, real_mel)
             loss_stft = mrstft_fn(fake_wav.squeeze(1), real_wav)
             if use_gan:
+                for p in mpd_raw.parameters():
+                    p.requires_grad_(False)
+                for p in mrd_raw.parameters():
+                    p.requires_grad_(False)
                 with torch.amp.autocast("cuda", enabled=use_cuda):
-                    y_pr, y_pg, f_pr, f_pg = mpd(real_wav_c, fake_wav)
-                    y_mr, y_mg, f_mr, f_mg = mrd(real_wav_c, fake_wav)
-                    loss_fm = feature_loss(f_pr, f_pg) + feature_loss(f_mr, f_mg)
-                    loss_adv = generator_loss(y_pg) + generator_loss(y_mg)
+                    adv_p, fm_p = mpd(real_wav_c, fake_wav, mode="gen")
+                    adv_m, fm_m = mrd(real_wav_c, fake_wav, mode="gen")
+                    loss_fm = fm_p.mean() + fm_m.mean()
+                    loss_adv = adv_p.mean() + adv_m.mean()
                 loss_g = (loss_mel * 45.0) + (loss_stft * 12.0) + loss_fm + loss_adv
             else:
                 loss_g = (loss_mel * 45.0) + (loss_stft * 12.0)
