@@ -1,0 +1,400 @@
+# @cd-meta {"inputs":["none","text"],"interactive":false,"default_button":"Adim 1 Pro (500 Tur)","input_hint":"Ornek: trials=500 (bos birakilirsa 500 tur CMA-ES, 4 cekirdek, ~6-8 dk)"}
+name: Adim 1 Pro - 500 Tur [0,1] CMA-ES Sabit Anatomi Optimizasyonu
+
+permissions:
+  contents: write
+
+on:
+  workflow_dispatch:
+    inputs:
+      user_input:
+        description: 'Tur sayisi (orn: trials=500)'
+        required: false
+        default: ''
+      mode:
+        description: 'Calisma modu'
+        required: false
+        default: 'once'
+      run_tag:
+        description: 'Eslesme etiketi'
+        required: false
+        default: ''
+
+jobs:
+  execute-command:
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - name: Depoyu cek
+        uses: actions/checkout@v4
+
+      - name: Python 3.11 kur
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+
+      - name: Bagimliliklari kur (Hizli CPU)
+        run: |
+          pip install -q torch torchaudio --index-url https://download.pytorch.org/whl/cpu
+          pip install -q vocaltractlab-cython tensortract2 optuna cmaes soundfile librosa scipy matplotlib
+
+      - name: 500 Tur [0,1] Normalize CMA-ES Sabit Anatomi Optimizasyonu
+        env:
+          USER_INPUT: ${{ github.event.inputs.user_input }}
+        run: |
+          mkdir -p out_bundle results work_pro
+          python3 - << 'PYEOF'
+          import os, io, sys, json, time, shutil, wave, subprocess, datetime, traceback, urllib.request
+          import xml.etree.ElementTree as ET
+          from concurrent.futures import ThreadPoolExecutor
+          import threading
+          import numpy as np
+          import soundfile as sf
+          import librosa
+          from scipy.signal import resample_poly
+          import optuna
+          import matplotlib
+          matplotlib.use("Agg")
+          import matplotlib.pyplot as plt
+          import torch, torchaudio
+
+          def _sf_load(path, *args, **kwargs):
+              data, sr_l = sf.read(str(path), dtype="float32")
+              if data.ndim == 1:
+                  data = data[None, :]
+              else:
+                  data = data.T
+              return torch.from_numpy(data.copy()), int(sr_l)
+          torchaudio.load = _sf_load
+
+          import vocaltractlab_cython as vtl
+          from tensortract2 import TensorTract2
+
+          optuna.logging.set_verbosity(optuna.logging.WARNING)
+          t0 = time.perf_counter()
+          raw_in = os.environ.get("USER_INPUT", "").strip()
+
+          n_trials = 500
+          for part in raw_in.replace("|", " ").split():
+              if part.lower().startswith("trials="):
+                  try:
+                      n_trials = max(60, min(1500, int(part.split("=", 1)[1])))
+                  except Exception:
+                      pass
+
+          def save_error(title, msg):
+              now_tr = (datetime.datetime.now(datetime.timezone.utc) + datetime.timedelta(hours=3)).strftime("%H:%M:%S")
+              out = {
+                  "status": "error",
+                  "title": title,
+                  "summary": str(msg)[:450],
+                  "details": {"Asama": "Adim 1 Pro (CMA-ES)"},
+                  "notify": True,
+                  "timestamp": f"{now_tr} (TR)"
+              }
+              with open("out_bundle/result.json", "w", encoding="utf-8") as f:
+                  json.dump(out, f, ensure_ascii=False, indent=2)
+
+          try:
+              # 1) antalia-voice-corpus'tan 8 sn temiz referans klip cek
+              hf_base = "https://huggingface.co/datasets/cloud0day3/antalia-voice-corpus/resolve/main"
+              meta_req = urllib.request.Request(
+                  f"{hf_base}/metadata.jsonl",
+                  headers={"User-Agent": "Seslab-Step1-Pro", "Range": "bytes=0-12000"}
+              )
+              with urllib.request.urlopen(meta_req, timeout=30) as r:
+                  meta_lines = r.read().decode("utf-8", errors="replace").splitlines()
+              first_meta = json.loads(meta_lines[0])
+              wav_rel = first_meta["file_name"]
+              sample_text = str(first_meta.get("transcript", ""))[:120]
+
+              wav_req = urllib.request.Request(f"{hf_base}/{wav_rel}", headers={"User-Agent": "Seslab-Step1-Pro"})
+              with urllib.request.urlopen(wav_req, timeout=60) as r:
+                  arr, sr_in = sf.read(io.BytesIO(r.read()), dtype="float32")
+              if arr.ndim > 1:
+                  arr = np.mean(arr, axis=1)
+              sr_target = 24000
+              if int(sr_in) != sr_target:
+                  arr = librosa.resample(arr, orig_sr=int(sr_in), target_sr=sr_target)
+              ref_audio = arr[: int(8.0 * sr_target)]
+              ref_audio = ref_audio / (np.max(np.abs(ref_audio)) + 1e-6) * 0.95
+              total_sec = len(ref_audio) / float(sr_target)
+              ref_wav = os.path.abspath("out_bundle/ref_orijinal.wav")
+              sf.write(ref_wav, ref_audio, sr_target)
+
+              # 2) TensorTract2 -> 30 dinamik VTL parametresi
+              tt2 = TensorTract2()
+              m_list = tt2.speech_to_motor(ref_wav)
+              m_obj = m_list[0] if isinstance(m_list, list) else m_list
+
+              df = m_obj.series
+              cols_lower = {c.lower(): c for c in df.columns}
+              sr_m = float(getattr(m_obj, "sr", 400.9090909))
+              sr_vtl = float(vtl.get_constants()["sr_internal"])
+              n_in = len(df)
+              n_out = max(10, int(round(n_in * (sr_vtl / sr_m)))) if abs(sr_m - sr_vtl) > 5.0 else n_in
+              x_old = np.linspace(0.0, 1.0, n_in)
+              x_new = np.linspace(0.0, 1.0, n_out)
+
+              t_info = vtl.get_param_info("tract")
+              g_info = vtl.get_param_info("glottis")
+              g_aliases = {
+                  "F0": ["f0", "fundamental_frequency"],
+                  "PR": ["pr", "pressure", "lung_pressure"],
+                  "XB": ["xb", "x_bottom", "lower_displacement"],
+                  "XT": ["xt", "x_top", "upper_displacement"],
+                  "CA": ["ca", "chink_area"],
+                  "PL": ["pl", "lag", "phase_lag"],
+                  "RA": ["ra", "rel_amp", "relative_amplitude"],
+                  "DP": ["dp", "double_pulsing"],
+                  "PS": ["ps", "pulse_skewness"],
+                  "FL": ["fl", "flutter"],
+                  "AS": ["as", "aspiration_strength"],
+              }
+
+              def get_col(name, default_val, lo, hi, aliases=None):
+                  for key in [name.lower()] + (aliases or []):
+                      if key in cols_lower:
+                          vals = df[cols_lower[key]].to_numpy(dtype=float)
+                          if n_out != n_in:
+                              vals = np.interp(x_new, x_old, vals)
+                          return np.clip(vals, lo, hi)
+                  return np.full(n_out, float(default_val), dtype=float)
+
+              g_mat = np.stack([get_col(p["name"], p["standard"], float(p["min"]), float(p["max"]), g_aliases.get(p["name"])) for p in g_info], axis=1)
+              t_mat = np.stack([get_col(p["name"], p["standard"], float(p["min"]), float(p["max"])) for p in t_info], axis=1)
+
+              vtl_header = (
+                  "# Motor series for VocalTractLab\n"
+                  "# Glottis + Vocal tract parameters\n"
+                  "# Step: 110 samples (~2.5 ms at 44100 Hz)\n"
+                  "# Line 1: 11 glottis\n"
+                  "# Line 2: 19 tract\n"
+                  "#\n"
+              )
+              full_mot = os.path.abspath("work_pro/full_motor.txt")
+              sub_mot = os.path.abspath("work_pro/sub_motor.txt")
+              n_sub = min(1400, n_out)  # 3.5 sn hizli optimizasyon penceresi
+
+              for path_m, cnt in [(full_mot, n_out), (sub_mot, n_sub)]:
+                  with open(path_m, "w", encoding="utf-8") as f:
+                      f.write(vtl_header)
+                      f.write("Geometric glottis\n")
+                      f.write(f"{cnt}\n")
+                      for i in range(cnt):
+                          f.write(" ".join(f"{v:.5g}" for v in g_mat[i]) + "\n")
+                          f.write(" ".join(f"{v:.5g}" for v in t_mat[i]) + "\n")
+
+              # 3) 4 paralel izole VTL worker paketi hazirla (sifir dosya yarisi)
+              pkg_src = os.path.dirname(os.path.abspath(vtl.__file__))
+              n_workers = 4
+              worker_dirs = []
+              worker_locks = [threading.Lock() for _ in range(n_workers)]
+              for w in range(n_workers):
+                  wroot = os.path.abspath(f"work_pro/wpkg_{w}")
+                  wdest = os.path.join(wroot, "vocaltractlab_cython")
+                  shutil.copytree(pkg_src, wdest, dirs_exist_ok=True)
+                  worker_dirs.append((wroot, os.path.join(wdest, "resources", "JD3.speaker")))
+
+              with open(vtl.DEFAULT_SPEAKER_PATH, "r", encoding="utf-8") as f:
+                  base_spk_xml = f.read()
+
+              # 11 fiziksel sabit parametre (4 glottis + 7 damak/cene/dis anatomi olcegi)
+              # Tamami [0.0, 1.0] normalize uzayda aranir!
+              PARAM_BOUNDS = {
+                  "RT": (0.30, 0.85),
+                  "RL": (0.80, 1.95),
+                  "RF0": (80.0, 260.0),
+                  "CL": (0.12, 0.48),
+                  "palate_x": (0.80, 1.15),
+                  "palate_z": (0.80, 1.15),
+                  "palate_h": (0.75, 1.25),
+                  "palate_angle": (0.80, 1.20),
+                  "jaw_x": (0.80, 1.15),
+                  "jaw_h": (0.75, 1.25),
+                  "teeth_h": (0.75, 1.25),
+              }
+
+              def denorm(u_dict):
+                  return {k: lo + u_dict[k] * (hi - lo) for k, (lo, hi) in PARAM_BOUNDS.items()}
+
+              def build_speaker_xml(out_xml_path, p):
+                  root = ET.fromstring(base_spk_xml)
+                  for gm in root.findall(".//glottis_model"):
+                      if gm.attrib.get("type") == "Geometric glottis":
+                          for pm in gm.findall("./static_params/param"):
+                              nm = pm.attrib.get("name")
+                              if nm in p:
+                                  pm.attrib["neutral"] = f"{p[nm]:.6f}"
+                  anat = root.find(".//anatomy")
+                  if anat is not None:
+                      for tag in anat.findall(".//palate/*"):
+                          if "x" in tag.attrib:
+                              tag.attrib["x"] = f"{float(tag.attrib['x']) * p['palate_x']:.4f}"
+                          if "z" in tag.attrib:
+                              tag.attrib["z"] = f"{float(tag.attrib['z']) * p['palate_z']:.4f}"
+                          if "palate_height" in tag.attrib:
+                              tag.attrib["palate_height"] = f"{float(tag.attrib['palate_height']) * p['palate_h']:.4f}"
+                          if "palate_angle_deg" in tag.attrib:
+                              tag.attrib["palate_angle_deg"] = f"{float(tag.attrib['palate_angle_deg']) * p['palate_angle']:.4f}"
+                          if "teeth_height" in tag.attrib:
+                              tag.attrib["teeth_height"] = f"{float(tag.attrib['teeth_height']) * p['teeth_h']:.4f}"
+                      for tag in anat.findall(".//jaw/*"):
+                          if "x" in tag.attrib:
+                              tag.attrib["x"] = f"{float(tag.attrib['x']) * p['jaw_x']:.4f}"
+                          if "jaw_height" in tag.attrib:
+                              tag.attrib["jaw_height"] = f"{float(tag.attrib['jaw_height']) * p['jaw_h']:.4f}"
+                          if "teeth_height" in tag.attrib:
+                              tag.attrib["teeth_height"] = f"{float(tag.attrib['teeth_height']) * p['teeth_h']:.4f}"
+                  ET.ElementTree(root).write(out_xml_path, encoding="utf-8", xml_declaration=True)
+
+              def load_wav_24k(path):
+                  with wave.open(path, "rb") as wf:
+                      sr_w = wf.getframerate()
+                      raw = wf.readframes(wf.getnframes())
+                  y = np.frombuffer(raw, dtype=np.int16).astype(np.float32) / 32768.0
+                  if sr_w == 44100:
+                      y = resample_poly(y, 80, 147).astype(np.float32)
+                  return y
+
+              # Formant + Tini odakli birlesik kayip (Log-Mel + MFCC 1..13)
+              ref_sub_y = ref_audio[: int(n_sub * 110 * 24000 / 44100)]
+              ref_sub_y = ref_sub_y / (np.max(np.abs(ref_sub_y)) + 1e-6)
+              ref_mel_sub = librosa.power_to_db(librosa.feature.melspectrogram(y=ref_sub_y, sr=sr_target, n_mels=80))
+              ref_mfcc_sub = librosa.feature.mfcc(S=ref_mel_sub, n_mfcc=14)[1:]  # c1..c13 (ses yolu sekli)
+
+              def acoustic_loss_sub(syn_y):
+                  L = min(len(ref_sub_y), len(syn_y))
+                  if L < 2048:
+                      return 999.0
+                  sy = syn_y[:L] / (np.max(np.abs(syn_y[:L])) + 1e-6)
+                  sm = librosa.power_to_db(librosa.feature.melspectrogram(y=sy, sr=sr_target, n_mels=80))
+                  T = min(ref_mel_sub.shape[1], sm.shape[1])
+                  mel_l1 = float(np.mean(np.abs(ref_mel_sub[:, :T] - sm[:, :T])))
+                  s_mfcc = librosa.feature.mfcc(S=sm[:, :T], n_mfcc=14)[1:]
+                  mfcc_l1 = float(np.mean(np.abs(ref_mfcc_sub[:, :T] - s_mfcc)))
+                  return 0.55 * mel_l1 + 0.45 * mfcc_l1
+
+              def synth_worker(wid, spk_xml_path, mot_file, wav_out):
+                  wroot, wspk = worker_dirs[wid]
+                  shutil.copyfile(spk_xml_path, wspk)
+                  env = dict(os.environ)
+                  env["PYTHONPATH"] = wroot + (":" + env["PYTHONPATH"] if env.get("PYTHONPATH") else "")
+                  cmd = f"import vocaltractlab_cython as vtl; vtl.motor_file_to_audio_file({json.dumps(mot_file)}, {json.dumps(wav_out)})"
+                  subprocess.run([sys.executable, "-c", cmd], env=env, check=True, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=35)
+
+              # Baslangic JD3 kaybi
+              jd3_spk_file = os.path.abspath("work_pro/jd3_orig.speaker")
+              with open(jd3_spk_file, "w", encoding="utf-8") as f:
+                  f.write(base_spk_xml)
+              base_sub_wav = os.path.abspath("work_pro/base_sub.wav")
+              synth_worker(0, jd3_spk_file, sub_mot, base_sub_wav)
+              base_loss = acoustic_loss_sub(load_wav_24k(base_sub_wav))
+
+              # 4) [0, 1] Normalize uzayda 4 cekirdek paralel CMA-ES aramasi
+              sampler = optuna.samplers.CmaEsSampler(seed=42, restart_strategy="ipop")
+              study = optuna.create_study(direction="minimize", sampler=sampler)
+
+              def objective(trial):
+                  wid = trial.number % n_workers
+                  u = {k: trial.suggest_float(k, 0.0, 1.0) for k in PARAM_BOUNDS}
+                  p = denorm(u)
+                  tmp_spk = os.path.abspath(f"work_pro/spk_{trial.number}.speaker")
+                  tmp_wav = os.path.abspath(f"work_pro/wav_{trial.number}.wav")
+                  build_speaker_xml(tmp_spk, p)
+                  with worker_locks[wid]:
+                      try:
+                          synth_worker(wid, tmp_spk, sub_mot, tmp_wav)
+                          loss = acoustic_loss_sub(load_wav_24k(tmp_wav))
+                      except Exception:
+                          loss = 999.0
+                      finally:
+                          for fp in (tmp_spk, tmp_wav):
+                              if os.path.exists(fp):
+                                  os.remove(fp)
+                  return loss
+
+              study.optimize(objective, n_trials=n_trials, n_jobs=n_workers, timeout=1800)
+
+              best_u = study.best_params
+              best_p = denorm(best_u)
+              best_loss = float(study.best_value)
+
+              opt_spk_path = os.path.abspath("out_bundle/antalia_opt.speaker")
+              build_speaker_xml(opt_spk_path, best_p)
+
+              vtl_before_wav = os.path.abspath("out_bundle/vtl_once_jd3.wav")
+              vtl_after_wav = os.path.abspath("out_bundle/vtl_sonra_pro.wav")
+              synth_worker(0, jd3_spk_file, full_mot, vtl_before_wav)
+              synth_worker(0, opt_spk_path, full_mot, vtl_after_wav)
+
+              hist = [t.value for t in study.trials if t.value is not None and t.value < 900]
+              fig, ax = plt.subplots(figsize=(8.2, 4.2))
+              ax.plot(hist, color="#2563eb", alpha=0.35, label="Deneme Kaybi (Mel+MFCC)")
+              if hist:
+                  ax.plot(np.minimum.accumulate(hist), color="#dc2626", linewidth=2.2, label="En Iyi Kayip")
+              ax.axhline(base_loss, color="#64748b", linestyle="--", label=f"Baslangic JD3 ({base_loss:.2f})")
+              ax.set_title(f"Adim 1 Pro: {len(study.trials)} Tur [0,1] CMA-ES Sabit Anatomi Optimizasyonu")
+              ax.set_xlabel("Deneme")
+              ax.set_ylabel("Birlesik Mel + MFCC L1 Kaybi")
+              ax.legend()
+              ax.grid(alpha=0.3)
+              plt.tight_layout()
+              plt.savefig("out_bundle/step1_pro_grafik.png", dpi=140)
+              plt.close(fig)
+
+              dt = round(time.perf_counter() - t0, 1)
+              now_tr = (datetime.datetime.now(datetime.timezone.utc) + datetime.timedelta(hours=3)).strftime("%H:%M:%S")
+              summary = {
+                  "method": "CMA-ES ([0,1] normalized, 4-core parallel, Mel+MFCC loss)",
+                  "dataset": "cloud0day3/antalia-voice-corpus",
+                  "n_trials": len(study.trials),
+                  "base_jd3_loss": round(base_loss, 3),
+                  "best_opt_loss": round(best_loss, 3),
+                  "improvement": round(base_loss - best_loss, 3),
+                  "best_params_physical": {k: round(float(v), 4) for k, v in best_p.items()},
+                  "best_params_norm01": {k: round(float(v), 4) for k, v in best_u.items()},
+                  "elapsed_sec": dt
+              }
+              with open("out_bundle/step1_anatomy.json", "w", encoding="utf-8") as f:
+                  json.dump(summary, f, ensure_ascii=False, indent=2)
+
+              out = {
+                  "status": "ok",
+                  "title": f"Adim 1 Pro Bitti ({len(study.trials)} Tur CMA-ES)",
+                  "summary": f"Birlesik Mel+MFCC kaybi {base_loss:.2f} -> {best_loss:.2f} dustu ({dt/60.0:.1f} dk). Yeni antalia_opt.speaker depoya kaydedildi.",
+                  "details": {
+                      "Yontem": "CMA-ES ([0,1] normalize, 4 cekirdek)",
+                      "Tur Sayisi": str(len(study.trials)),
+                      "Baslangic (JD3)": f"{base_loss:.3f}",
+                      "Optimize Sonuc": f"{best_loss:.3f}",
+                      "Sure": f"{dt/60.0:.1f} dk"
+                  },
+                  "notify": True,
+                  "notify_message": f"Adim 1 Pro ({len(study.trials)} tur) bitti: {base_loss:.2f} -> {best_loss:.2f}",
+                  "timestamp": f"{now_tr} (TR)"
+              }
+              with open("out_bundle/result.json", "w", encoding="utf-8") as f:
+                  json.dump(out, f, ensure_ascii=False, indent=2)
+          except Exception:
+              save_error("Adim 1 Pro Hatasi", traceback.format_exc()[-420:])
+          PYEOF
+
+          cp -f out_bundle/result.json results/step1_pro_last_run.json || true
+          [ -f out_bundle/step1_anatomy.json ] && cp -f out_bundle/step1_anatomy.json results/step1_anatomy.json || true
+          [ -f out_bundle/antalia_opt.speaker ] && cp -f out_bundle/antalia_opt.speaker results/antalia_opt.speaker || true
+
+      - name: Sonuclari depoya kaydet
+        run: |
+          git config user.name "Seslab Bot"
+          git config user.email "bot@seslab.local"
+          git add results/
+          git diff --cached --quiet || git commit -m "Update Step 1 Pro (500-trial CMA-ES) anatomy optimization"
+          git push
+
+      - name: Sonucu yukle
+        uses: actions/upload-artifact@v4
+        with:
+          name: command-result
+          path: out_bundle/
+          retention-days: 1
