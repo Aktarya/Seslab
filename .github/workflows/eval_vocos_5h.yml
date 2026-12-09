@@ -1,0 +1,201 @@
+name: Degerlendirme - Vocos-Pro 5h (250 Epoch CPU Testi)
+
+permissions:
+  contents: read
+
+on:
+  workflow_dispatch:
+
+jobs:
+  eval-vocos-5h:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - name: Depoyu cek
+        uses: actions/checkout@v4
+
+      - name: Python 3.11 kur
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+
+      - name: PyTorch CPU ve analiz paketlerini kur
+        run: |
+          pip install -q torch --index-url https://download.pytorch.org/whl/cpu
+          pip install -q numpy scipy matplotlib
+
+      - name: 250 Epoch Vocos-Pro 5h modelini gorulmemis klipte test et
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GITHUB_REPOSITORY: ${{ github.repository }}
+        run: |
+          mkdir -p out_eval work_eval
+          python3 - << 'PYEOF'
+          import os, sys, json, glob, tarfile, wave, urllib.request
+          import numpy as np
+          import torch
+          import torch.nn.functional as F
+          import matplotlib
+          matplotlib.use("Agg")
+          import matplotlib.pyplot as plt
+
+          sys.path.insert(0, "scripts")
+          import train_vocos_pro as vp
+
+          repo = os.environ["GITHUB_REPOSITORY"]
+          token = os.environ["GITHUB_TOKEN"]
+          hdrs = {"Authorization": f"Bearer {token}", "Accept": "application/vnd.github+json", "User-Agent": "Seslab-Eval-5h"}
+
+          def dl(url, dst):
+              req = urllib.request.Request(url, headers={"User-Agent": "Seslab-Eval-5h"})
+              with urllib.request.urlopen(req, timeout=300) as r, open(dst, "wb") as f:
+                  while True:
+                      ch = r.read(1024 * 1024)
+                      if not ch:
+                          break
+                      f.write(ch)
+
+          # 1) Modeli indir (vocos-pro-5h)
+          ckpt_path = "work_eval/vocos_pro_gen.pt"
+          dl(f"https://github.com/{repo}/releases/download/vocos-pro-5h/vocos_pro_gen.pt", ckpt_path)
+
+          # 2) Son parcayi indir (seslab_5h_chunk_4.tar.gz -> son 6 klip egitimde hic gorulmedi!)
+          chunk4_path = "work_eval/chunk4.tar.gz"
+          dl(f"https://github.com/{repo}/releases/download/dataset-5h/seslab_5h_chunk_4.tar.gz", chunk4_path)
+          with tarfile.open(chunk4_path, "r:gz") as tf:
+              tf.extractall("work_eval")
+
+          clips = sorted(glob.glob("work_eval/clips/*.npz"))
+          # Egitimde all_clips[-6:] val olarak ayrilmisti (en son sirali klipler chunk 4'te!)
+          val_clip = clips[-6]
+          print(f"Secilen gorulmemis dogrulama klibi: {os.path.basename(val_clip)} (chunk4 toplam {len(clips)} klip)")
+
+          ck = torch.load(ckpt_path, map_location="cpu", weights_only=False)
+          m_mean = np.asarray(ck["m_mean"], dtype=np.float32)
+          m_std = np.asarray(ck["m_std"], dtype=np.float32)
+          ep_saved = int(ck.get("epoch", 250))
+
+          gen = vp.VocosProGenerator(in_channels=vp.N_MELS + 30, dim=768, intermediate_dim=2048, num_layers=12).eval()
+          gen.load_state_dict(ck["state_dict"])
+          stft_fn = vp.STFTAndMel()
+          mrstft_fn = vp.MultiResSTFTLoss()
+
+          d = np.load(val_clip)
+          v_real = d["real_int16"].astype(np.float32) / 32768.0
+          v_vtl = d["vtl_int16"].astype(np.float32) / 32768.0
+          v_mot = d["motor30_f16"].astype(np.float32)
+          n_vf = min(len(v_mot), len(v_real) // vp.HOP_LENGTH, len(v_vtl) // vp.HOP_LENGTH)
+          L_val = n_vf * vp.HOP_LENGTH
+          v_real = v_real[:L_val]
+          v_vtl = v_vtl[:L_val]
+          v_mot_n = ((v_mot[:n_vf] - m_mean) / m_std).T
+
+          with torch.no_grad():
+              rt = torch.from_numpy(v_real).unsqueeze(0)
+              vt = torch.from_numpy(v_vtl).unsqueeze(0)
+              vm = torch.from_numpy(v_mot_n).unsqueeze(0)
+              v_mag = stft_fn.stft_mag(vt)
+              T_v = v_mag.shape[-1]
+              v_lmag = torch.log(torch.clamp(v_mag, min=1e-5))
+              v_mel = torch.log(torch.clamp(torch.matmul(stft_fn.mel_fb, v_mag), min=1e-5))
+              vm_stft = F.interpolate(vm, size=T_v, mode="linear", align_corners=False)
+              v_out_t = gen(v_mel, vm_stft, v_lmag, L_val).squeeze(1)
+              v_out = v_out_t.squeeze(0).numpy()
+
+              r_mel = stft_fn.log_mel(rt)
+              o_mel = stft_fn.log_mel(v_out_t)
+              val_vtl_mel = float(F.l1_loss(v_mel, r_mel).item())
+              val_out_mel = float(F.l1_loss(o_mel, r_mel).item())
+              val_vtl_stft = float(mrstft_fn(vt, rt).item())
+              val_out_stft = float(mrstft_fn(v_out_t, rt).item())
+
+          vp.write_wav_24k("out_eval/val5h_orijinal.wav", v_real)
+          vp.write_wav_24k("out_eval/val5h_vtl_girdi.wav", v_vtl)
+          vp.write_wav_24k("out_eval/val5h_vocos_pro_cikti.wav", v_out)
+
+          # Spektral analiz ve ani sicrama kontrolu
+          def avg_psd_db(x, sr=24000, n_fft=2048, hop=512):
+              win = np.hanning(n_fft)
+              frames = [np.abs(np.fft.rfft(x[i:i+n_fft] * win)) ** 2 for i in range(0, len(x) - n_fft, hop)]
+              return np.fft.rfftfreq(n_fft, 1.0 / sr), 10.0 * np.log10(np.mean(frames, axis=0) + 1e-12)
+
+          freqs, db_r = avg_psd_db(v_real)
+          _, db_v = avg_psd_db(v_vtl)
+          _, db_o = avg_psd_db(v_out)
+
+          bands = {}
+          for lo, hi in [(0, 1000), (1000, 4000), (4000, 8000), (8000, 10000), (10000, 12000)]:
+              m = (freqs >= lo) & (freqs < hi)
+              bands[f"{lo}-{hi}Hz"] = {
+                  "mean_diff_db": round(float(np.mean(db_o[m] - db_r[m])), 2),
+                  "max_spike_db": round(float(np.max(db_o[m] - db_r[m])), 2),
+              }
+
+          win20 = int(24000 * 0.02)
+          bursts = []
+          for i in range(0, L_val - win20, win20):
+              rv = float(np.sqrt(np.mean(v_out[i:i+win20]**2)))
+              rr = float(np.sqrt(np.mean(v_real[i:i+win20]**2)))
+              if rv > 0.15 and rv > rr * 2.5:
+                  bursts.append([round(i / 24000.0, 2), round(rv, 3), round(rr, 3)])
+
+          # Grafik: Sol = 50dk vs 5h Egitim Egrisi | Sag = 5h 250-Epoch Frekans Spektrumu
+          fig, (ax1, ax2) = plt.subplots(1, 2, figsize=(13.5, 5.2), dpi=200)
+          fig.patch.set_facecolor("#FFFFFF")
+
+          ep50 = [1, 25, 50, 75, 100, 125, 150, 175, 200, 225, 250]
+          m50 = [1.0811, 0.5749, 0.5411, 0.5117, 0.4841, 0.4626, 0.4415, 0.4250, 0.4103, 0.3997, 0.3921]
+          ep5h = [1, 25, 50, 75, 100, 125, 150, 175, 200, 225, 250]
+          m5h = [1.0481, 0.6796, 0.6454, 0.6180, 0.5949, 0.5820, 0.5723, 0.5569, 0.5469, 0.5360, 0.5233]
+
+          ax1.set_facecolor("#F8FAFC")
+          ax1.plot(ep50, m50, "o--", lw=2.0, color="#94A3B8", label="50 dk Veri (Egitim Mel - ezberlemeye yatkin)")
+          ax1.plot(ep5h, m5h, "D-", lw=2.5, color="#059669", label="5 Saatlik Veri (Egitim Mel)")
+          ax1.scatter([250], [0.5331], s=80, color="#DC2626", zorder=5, label="50 dk Val Mel (0.5331)")
+          ax1.scatter([ep_saved], [val_out_mel], s=95, marker="*", color="#2563EB", zorder=6, label=f"5h Val Mel ({val_out_mel:.4f})")
+          ax1.set_title("50 dk vs 5 Saatlik Veri — Mel L1 (Egitim & Dogrulama)", fontsize=12, fontweight="bold")
+          ax1.set_xlabel("Epoch")
+          ax1.set_ylabel("Mel L1 Loss (Dusuk = Iyi)")
+          ax1.grid(True, ls="--", alpha=0.4)
+          ax1.legend(fontsize=8.8)
+
+          ax2.set_facecolor("#F8FAFC")
+          ax2.plot(freqs / 1000.0, db_r, lw=2.2, color="#0F172A", label="Orijinal (DeepFilterNet3 Temiz)")
+          ax2.plot(freqs / 1000.0, db_v, lw=1.5, color="#94A3B8", ls="--", label="VTL-Pro Ham Girdi")
+          ax2.plot(freqs / 1000.0, db_o, lw=2.2, color="#059669", label=f"Vocos-Pro 5h ({ep_saved} Epoch)")
+          ax2.axvspan(8.0, 12.0, color="#FEF3C7", alpha=0.45, label="Yuksek Frekans Kontrolu (8-12 kHz)")
+          ax2.set_title("5h Vocos-Pro Frekans Spektrumu (Gorulmemis Klip)", fontsize=12, fontweight="bold")
+          ax2.set_xlabel("Frekans (kHz)")
+          ax2.set_ylabel("Ortalama Guc (dB)")
+          ax2.set_xlim(0, 12.0)
+          ax2.grid(True, ls="--", alpha=0.4)
+          ax2.legend(fontsize=8.8)
+
+          plt.tight_layout()
+          plt.savefig("out_eval/val5h_egitim_ve_spektrum.png", dpi=200)
+
+          summary = {
+              "epoch": ep_saved,
+              "val_clip": os.path.basename(val_clip),
+              "duration_sec": round(L_val / 24000.0, 2),
+              "val_vtl_mel_l1": round(val_vtl_mel, 4),
+              "val_vocos_pro_mel_l1": round(val_out_mel, 4),
+              "val_vtl_mrstft": round(val_vtl_stft, 4),
+              "val_vocos_pro_mrstft": round(val_out_stft, 4),
+              "rms_real": round(float(np.sqrt(np.mean(v_real**2))), 4),
+              "rms_vocos": round(float(np.sqrt(np.mean(v_out**2))), 4),
+              "burst_count": len(bursts),
+              "bursts": bursts[:10],
+              "bands": bands,
+          }
+          with open("out_eval/eval_5h_summary.json", "w", encoding="utf-8") as f:
+              json.dump(summary, f, ensure_ascii=False, indent=2)
+          print("EVAL SUMMARY:", json.dumps(summary, ensure_ascii=False))
+          PYEOF
+
+      - name: Test ciktilarini yukle
+        uses: actions/upload-artifact@v4
+        with:
+          name: eval-5h-result
+          path: out_eval/
+          retention-days: 3
