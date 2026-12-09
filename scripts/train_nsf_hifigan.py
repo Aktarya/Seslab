@@ -421,7 +421,7 @@ class AlignedNSFDataset(Dataset):
             else:
                 r16 = (np.clip(d["real_wav"], -1.0, 1.0) * 32767.0).astype(np.int16)
                 v16 = (np.clip(d["vtl_wav"], -1.0, 1.0) * 32767.0).astype(np.int16)
-            m16 = d["motor30"].astype(np.float16)
+            m16 = (d["motor30_f16"] if "motor30_f16" in d else d["motor30"]).astype(np.float16)
 
             n_frames = min(len(m16), len(r16) // HOP_LENGTH, len(v16) // HOP_LENGTH)
             if n_frames < seg_frames + 4:
@@ -715,7 +715,7 @@ def main():
     d = np.load(val_file)
     v_real = (d["real_int16"].astype(np.float32) / 32768.0) if "real_int16" in d else d["real_wav"].astype(np.float32)
     v_vtl = (d["vtl_int16"].astype(np.float32) / 32768.0) if "vtl_int16" in d else d["vtl_wav"].astype(np.float32)
-    v_m = d["motor30"].astype(np.float32)
+    v_m = (d["motor30_f16"] if "motor30_f16" in d else d["motor30"]).astype(np.float32)
     n_fr = min(len(v_m), len(v_real) // HOP_LENGTH, len(v_vtl) // HOP_LENGTH)
     v_real = v_real[:n_fr * HOP_LENGTH]
     v_vtl = v_vtl[:n_fr * HOP_LENGTH]
