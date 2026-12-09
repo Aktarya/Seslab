@@ -1,10 +1,17 @@
 {
-  "status": "error",
-  "title": "Vocos-Pro 5h Kaggle Hatasi",
-  "summary": "   \"--out-dir\", \"out_vocos_pro\"\n        ^^^^^^^^^^^^^^^^^^^^^^^^^^^^\n    ])\n    ^^\n  File \"/usr/lib/python3.13/subprocess.py\", line 420, in check_call\n    raise CalledProcessError(retcode, cmd)\nsubprocess.CalledProcessError: Command '['/usr/bin/python3', 'train_vocos_pro.py', '--dataset-tag', 'dataset-5h', '--epochs', '450', '--max-minutes', '300', '--backup-release', 'vocos-pro-5h', '--out-dir', 'out_vocos_pro']' died with <Signals.SIGKILL: 9>.\n",
+  "status": "ok",
+  "title": "Vocos-Pro 5h Devam Bitti (+200 Epoch)",
+  "summary": "Val Mel: 1.2932 -> 0.6422 (61.52 dk, 2x Tesla T4, VRAM: 5.1 GB).",
   "details": {
-    "Slug": "seslab-vocos-5h-684505"
+    "GPU": "2x Tesla T4",
+    "VRAM / GPU": "5.1 GB",
+    "Ek Epoch": "200",
+    "Val VTL Mel": "1.2932",
+    "Val Vocos-Pro Mel": "0.6422",
+    "Model Boyutu": "153.61 MB",
+    "Sure": "61.52 dk"
   },
   "notify": true,
-  "timestamp": "05:18:16 (TR)"
+  "notify_message": "5h Vocos-Pro devam bitti! Val Mel: 1.2932 -> 0.6422",
+  "timestamp": "13:24:09 (TR)"
 }
