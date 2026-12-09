@@ -604,7 +604,8 @@ def main():
     mel_fn = MelTransform().to(device)
     mr_stft = MultiResSTFTLoss().to(device)
     gen_raw = NSFHiFiGANv6Generator(in_ch=N_MELS + 33).to(device)
-    gen_ema = copy.deepcopy(gen_raw).eval()
+    gen_ema = NSFHiFiGANv6Generator(in_ch=N_MELS + 33).to(device).eval()
+    gen_ema.load_state_dict(gen_raw.state_dict())
     mpd_raw = MultiPeriodDiscriminator().to(device)
     mrd_raw = MultiResolutionDiscriminator().to(device)
 
