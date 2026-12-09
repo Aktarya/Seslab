@@ -31,6 +31,7 @@ import numpy as np
 import torch
 import torch.nn as nn
 import torch.nn.functional as F
+from torch.utils.checkpoint import checkpoint as grad_ckpt
 from torch.nn.utils.parametrizations import weight_norm, spectral_norm
 from torch.utils.data import Dataset, DataLoader
 
@@ -286,7 +287,8 @@ class NSFHiFiGANGenerator(nn.Module):
 
             xs = None
             for j in range(self.num_kernels):
-                rb = self.resblocks[i * self.num_kernels + j](x)
+                blk = self.resblocks[i * self.num_kernels + j]
+                rb = grad_ckpt(blk, x, use_reentrant=False) if self.training else blk(x)
                 xs = rb if xs is None else (xs + rb)
             x = xs / self.num_kernels
 
