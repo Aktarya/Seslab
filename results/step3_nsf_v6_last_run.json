@@ -1,0 +1,10 @@
+{
+  "status": "error",
+  "title": "NSF-HiFiGAN v6 Tur Hatasi",
+  "summary": "cmd)\n    ~~~~~~~~~~~~~~~~~~~~~^^^^^\n  File \"/usr/lib/python3.13/subprocess.py\", line 420, in check_call\n    raise CalledProcessError(retcode, cmd)\nsubprocess.CalledProcessError: Command '['/usr/bin/python3', 'train_nsf_hifigan_v6.py', '--dataset-tag', 'dataset-5h', '--target-epochs', '450', '--batch-size', '32', '--seg-frames', '96', '--lr', '0.0002', '--max-minutes', '75', '--backup-every', '25', '--backup-release', 'nsf-hifigan-v6', '--out-dir', 'out_nsf_v6']' returned non-zero exit status 1.\n",
+  "details": {
+    "Slug": "seslab-nsf-v6-445191"
+  },
+  "notify": true,
+  "timestamp": "01:36:10 (TR)"
+}
