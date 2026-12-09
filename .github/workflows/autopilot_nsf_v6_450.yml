@@ -1,0 +1,400 @@
+# @cd-meta {"inputs":["none","text"],"interactive":false,"default_button":"NSF-HiFiGAN v6 Otopilot (450 Ep)","input_hint":"Ornek: target=450 fresh=0"}
+name: Adim 3 (v6 Otopilot) - NSF-HiFiGAN v6 Tam 450 Epoch
+
+permissions:
+  contents: write
+
+on:
+  workflow_dispatch:
+    inputs:
+      user_input:
+        description: 'Opsiyonel: target=450 fresh=0'
+        required: false
+        default: 'target=450 fresh=0'
+      mode:
+        description: 'Calisma modu'
+        required: false
+        default: 'once'
+      run_tag:
+        description: 'Eslesme etiketi'
+        required: false
+        default: ''
+
+jobs:
+  autopilot-nsf-v6:
+    runs-on: ubuntu-latest
+    timeout-minutes: 350
+    steps:
+      - name: Depoyu cek
+        uses: actions/checkout@v4
+
+      - name: Kaggle CLI kur
+        run: pip install -q kaggle
+
+      - name: Kaggle 2x T4 Otopilot (450 Epoch tamamlanana kadar otomatik devam)
+        env:
+          KAGGLE_USERNAME: ${{ secrets.KAGGLE_USERNAME }}
+          KAGGLE_API_TOKEN: ${{ secrets.KAGGLE_API_TOKEN }}
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GITHUB_REPOSITORY: ${{ github.repository }}
+          USER_INPUT: ${{ github.event.inputs.user_input }}
+        run: |
+          mkdir -p ~/.kaggle kaggle_job out_bundle results
+          printf '%s' "$KAGGLE_API_TOKEN" > ~/.kaggle/access_token
+          chmod 600 ~/.kaggle/access_token
+
+          python3 - << 'PYEOF'
+          import os, json, time, random, zipfile, textwrap, datetime, subprocess, urllib.request, urllib.error
+
+          k_user = os.environ["KAGGLE_USERNAME"].strip()
+          k_token = os.environ["KAGGLE_API_TOKEN"].strip()
+          gh_token = os.environ["GITHUB_TOKEN"]
+          repo = os.environ["GITHUB_REPOSITORY"]
+          raw_in = os.environ.get("USER_INPUT", "").strip()
+
+          target_epochs = 450
+          fresh_start = False
+          for part in raw_in.replace("|", " ").split():
+              low = part.lower()
+              if low.startswith("target=") or low.startswith("epochs="):
+                  try:
+                      target_epochs = max(50, min(600, int(part.split("=", 1)[1])))
+                  except Exception:
+                      pass
+              elif low.startswith("fresh="):
+                  fresh_start = part.split("=", 1)[1].strip().lower() in ("1", "true", "yes", "evet")
+
+          def now_tr():
+              return (datetime.datetime.now(datetime.timezone.utc) + datetime.timedelta(hours=3)).strftime("%H:%M:%S")
+
+          def gh_api(method, path, data=None, extra=None):
+              h = {
+                  "Authorization": f"Bearer {gh_token}",
+                  "Accept": "application/vnd.github+json",
+                  "User-Agent": "Seslab-NSF-v6-Autopilot"
+              }
+              if extra:
+                  h.update(extra)
+              url = path if path.startswith("http") else f"https://api.github.com/repos/{repo}{path}"
+              req = urllib.request.Request(url, data=data, headers=h, method=method)
+              with urllib.request.urlopen(req, timeout=240) as r:
+                  return r.read()
+
+          def ensure_release(tag, title, body):
+              try:
+                  return json.loads(gh_api("GET", f"/releases/tags/{tag}"))
+              except urllib.error.HTTPError as e:
+                  if e.code == 404:
+                      payload = json.dumps({
+                          "tag_name": tag, "name": title, "body": body,
+                          "draft": False, "prerelease": False
+                      }).encode("utf-8")
+                      return json.loads(gh_api("POST", "/releases", data=payload, extra={"Content-Type": "application/json"}))
+                  raise
+
+          def kaggle_status(slug_name):
+              try:
+                  req = urllib.request.Request(
+                      f"https://www.kaggle.com/api/v1/kernels/status?userName={k_user}&kernelSlug={slug_name}",
+                      headers={"Authorization": f"Bearer {k_token}", "User-Agent": "Seslab-NSF-v6-Autopilot"}
+                  )
+                  with urllib.request.urlopen(req, timeout=20) as r:
+                      return json.loads(r.read().decode())
+              except Exception as e:
+                  return {"status": "unknown", "error": str(e)}
+
+          def get_v6_progress():
+              rel = json.loads(gh_api("GET", "/releases/tags/nsf-hifigan-v6"))
+              has_ckpt = any(a["name"] == "nsf_v6_ckpt.pt" for a in rel.get("assets", []))
+              prog = {"epochs_total": 0, "done": False}
+              for a in rel.get("assets", []):
+                  if a["name"] == "nsf_v6_progress.json":
+                      raw = gh_api("GET", f"/releases/assets/{a['id']}", extra={"Accept": "application/octet-stream"})
+                      prog = json.loads(raw.decode())
+                      break
+              return prog, has_ckpt
+
+          ensure_release(
+              "nsf-hifigan-v6",
+              "NSF-HiFiGAN v6 (Resize-Conv + RMS-Gated Source)",
+              "Dama-tahtasi cizirtisiz Resize-Conv ve sessizlik kapili NSF-HiFiGAN v6 otopilot kontrol noktalari."
+          )
+
+          if fresh_start:
+              rel_old = json.loads(gh_api("GET", "/releases/tags/nsf-hifigan-v6"))
+              for a in rel_old.get("assets", []):
+                  if a["name"] in ("nsf_v6_ckpt.pt", "nsf_v6_progress.json"):
+                      try:
+                          gh_api("DELETE", f"/releases/assets/{a['id']}")
+                      except Exception:
+                          pass
+              print("Fresh start: eski v6 kontrol noktalari temizlendi.", flush=True)
+
+          inbox_rel = json.loads(gh_api("GET", "/releases/tags/_cmd_inbox"))
+          upload_base = inbox_rel["upload_url"].split("{")[0]
+
+          k_template = '''
+          import os, sys, json, zipfile, subprocess, datetime, traceback, urllib.request
+
+          UPLOAD_BASE = __UPLOAD_BASE__
+          GH_TOKEN = __GH_TOKEN__
+          ZIP_NAME = __ZIP_NAME__
+          CLAIM_NAME = __CLAIM_NAME__
+          SLUG = __SLUG__
+          TARGET_EPOCHS = __TARGET_EPOCHS__
+          RESUME_URL = __RESUME_URL__
+          REPO = __REPO__
+
+          os.environ["GH_TOKEN"] = GH_TOKEN
+          os.environ["REPO"] = REPO
+          os.makedirs("out_nsf_v6", exist_ok=True)
+
+          def upload_zip():
+              with zipfile.ZipFile(ZIP_NAME, "w", zipfile.ZIP_DEFLATED) as zf:
+                  for fn in os.listdir("out_nsf_v6"):
+                      zf.write(os.path.join("out_nsf_v6", fn), fn)
+              with open(ZIP_NAME, "rb") as f:
+                  payload = f.read()
+              req = urllib.request.Request(
+                  UPLOAD_BASE + "?name=" + ZIP_NAME,
+                  data=payload,
+                  method="POST",
+                  headers={"Authorization": "Bearer " + GH_TOKEN, "Content-Type": "application/zip", "User-Agent": "Kaggle-NSF-v6"}
+              )
+              urllib.request.urlopen(req, timeout=300).read()
+
+          try:
+              creq = urllib.request.Request(
+                  f"https://api.github.com/repos/{REPO}/releases/tags/_cmd_inbox",
+                  headers={"Authorization": "Bearer " + GH_TOKEN, "Accept": "application/vnd.github+json", "User-Agent": "Kaggle-NSF-v6"}
+              )
+              rel_chk = json.loads(urllib.request.urlopen(creq, timeout=30).read().decode())
+              if any(a.get("name") == CLAIM_NAME for a in rel_chk.get("assets", [])):
+                  print("Kilit baska oturumda, GPU harcamadan cikiliyor.", flush=True)
+                  sys.exit(0)
+              try:
+                  lreq = urllib.request.Request(
+                      UPLOAD_BASE + "?name=" + CLAIM_NAME,
+                      data=SLUG.encode("utf-8"),
+                      method="POST",
+                      headers={"Authorization": "Bearer " + GH_TOKEN, "Content-Type": "text/plain", "User-Agent": "Kaggle-NSF-v6"}
+                  )
+                  urllib.request.urlopen(lreq, timeout=30).read()
+              except Exception:
+                  sys.exit(0)
+
+              train_url = f"https://raw.githubusercontent.com/{REPO}/main/scripts/train_nsf_hifigan_v6.py"
+              req = urllib.request.Request(train_url, headers={"User-Agent": "Kaggle-NSF-v6"})
+              with urllib.request.urlopen(req, timeout=60) as r, open("train_nsf_hifigan_v6.py", "wb") as f:
+                  f.write(r.read())
+
+              cmd = [
+                  sys.executable, "train_nsf_hifigan_v6.py",
+                  "--dataset-tag", "dataset-5h",
+                  "--target-epochs", str(TARGET_EPOCHS),
+                  "--batch-size", "32",
+                  "--seg-frames", "96",
+                  "--lr", "0.0002",
+                  "--max-minutes", "75",
+                  "--backup-every", "25",
+                  "--backup-release", "nsf-hifigan-v6",
+                  "--out-dir", "out_nsf_v6"
+              ]
+              if RESUME_URL:
+                  cmd.extend(["--resume-url", RESUME_URL])
+              subprocess.check_call(cmd)
+
+              with open("out_nsf_v6/step3_nsf_v6_summary.json", "r", encoding="utf-8") as f:
+                  s = json.load(f)
+              now_s = (datetime.datetime.now(datetime.timezone.utc) + datetime.timedelta(hours=3)).strftime("%H:%M:%S")
+              res = {
+                  "status": "ok",
+                  "title": f"NSF-HiFiGAN v6 Tur Bitti ({s['epochs_total']}/{s['target_epochs']} Epoch)",
+                  "summary": f"Val Mel: {s['val_vtl_mel_l1']} -> {s['val_nsf_v6_mel_l1']} | Buzz: {s['acoustic_diag']['gen_buzz_93_db']} dB | F0: {s['acoustic_diag']['f0_corr']}",
+                  "details": s,
+                  "notify": bool(s.get("done")),
+                  "timestamp": f"{now_s} (TR)"
+              }
+              with open("out_nsf_v6/result.json", "w", encoding="utf-8") as f:
+                  json.dump(res, f, ensure_ascii=False, indent=2)
+              upload_zip()
+          except Exception:
+              now_s = (datetime.datetime.now(datetime.timezone.utc) + datetime.timedelta(hours=3)).strftime("%H:%M:%S")
+              err = {
+                  "status": "error",
+                  "title": "NSF-HiFiGAN v6 Tur Hatasi",
+                  "summary": traceback.format_exc()[-500:],
+                  "details": {"Slug": SLUG},
+                  "notify": True,
+                  "timestamp": f"{now_s} (TR)"
+              }
+              with open("out_nsf_v6/result.json", "w", encoding="utf-8") as f:
+                  json.dump(err, f, ensure_ascii=False, indent=2)
+              upload_zip()
+          '''
+
+          def submit_round_job(claim_name, resume_url):
+              rid = str(random.randint(100000, 999999))
+              sl = f"seslab-nsf-v6-{rid}"
+              cz = f"kaggle_nsf_v6_{rid}.zip"
+              meta = {
+                  "id": f"{k_user}/{sl}",
+                  "title": f"Seslab NSF v6 {rid}",
+                  "code_file": "script.py",
+                  "language": "python",
+                  "kernel_type": "script",
+                  "is_private": True,
+                  "enable_gpu": True,
+                  "enable_tpu": False,
+                  "enable_internet": True,
+                  "dataset_sources": [],
+                  "competition_sources": [],
+                  "kernel_sources": []
+              }
+              with open("kaggle_job/kernel-metadata.json", "w", encoding="utf-8") as f:
+                  json.dump(meta, f, indent=2)
+              kc = (
+                  textwrap.dedent(k_template).lstrip()
+                  .replace("__UPLOAD_BASE__", json.dumps(upload_base))
+                  .replace("__GH_TOKEN__", json.dumps(gh_token))
+                  .replace("__ZIP_NAME__", json.dumps(cz))
+                  .replace("__CLAIM_NAME__", json.dumps(claim_name))
+                  .replace("__SLUG__", json.dumps(sl))
+                  .replace("__TARGET_EPOCHS__", str(target_epochs))
+                  .replace("__RESUME_URL__", json.dumps(resume_url))
+                  .replace("__REPO__", json.dumps(repo))
+              )
+              with open("kaggle_job/script.py", "w", encoding="utf-8") as f:
+                  f.write(kc)
+              pr = subprocess.run(["kaggle", "kernels", "push", "-p", "kaggle_job"], capture_output=True, text=True)
+              return sl, cz, pr
+
+          t_job_start = time.time()
+          max_rounds = 6
+          for round_i in range(1, max_rounds + 1):
+              prog, has_ckpt = get_v6_progress()
+              cur_ep = int(prog.get("epochs_total", 0))
+              print(f"\n=== OTOPILOT TUR {round_i}/{max_rounds} | Mevcut Epoch: {cur_ep}/{target_epochs} | Ckpt: {has_ckpt} ===", flush=True)
+              if cur_ep >= target_epochs:
+                  print("Hedef 450 epoch tamamlandi!", flush=True)
+                  break
+              if (time.time() - t_job_start) / 60.0 > 265.0:
+                  print("Actions 6 saat sinirina yaklasildi, guvenli cikis yapiliyor.", flush=True)
+                  break
+
+              resume_url = f"https://github.com/{repo}/releases/download/nsf-hifigan-v6/nsf_v6_ckpt.pt" if has_ckpt else ""
+              claim_name = f"claim_nsfv6_r{round_i}_{random.randint(100000, 999999)}.txt"
+              slug, cb_zip, push = submit_round_job(claim_name, resume_url)
+              if push.returncode != 0:
+                  print(f"Push hatasi (tur {round_i}): {(push.stderr or push.stdout).strip()[:300]}", flush=True)
+                  time.sleep(30)
+                  continue
+
+              active_zips = {cb_zip}
+              attempt = 1
+              queued_mins = 0
+              round_done = False
+              round_start = time.time()
+
+              # Her tur icin en fazla 100 dk izle
+              for poll_i in range(600):
+                  time.sleep(10)
+                  rel_now = json.loads(gh_api("GET", "/releases/tags/_cmd_inbox"))
+                  for asset in rel_now.get("assets", []):
+                      if asset["name"] in active_zips:
+                          hit_zip = asset["name"]
+                          raw = gh_api("GET", f"/releases/assets/{asset['id']}", extra={"Accept": "application/octet-stream"})
+                          with open(hit_zip, "wb") as f:
+                              f.write(raw)
+                          with zipfile.ZipFile(hit_zip, "r") as zf:
+                              zf.extractall("out_bundle")
+                          try:
+                              gh_api("DELETE", f"/releases/assets/{asset['id']}")
+                          except Exception:
+                              pass
+                          for a2 in rel_now.get("assets", []):
+                              if a2["name"] == claim_name:
+                                  try:
+                                      gh_api("DELETE", f"/releases/assets/{a2['id']}")
+                                  except Exception:
+                                      pass
+                          round_done = True
+                          print(f"[Tur {round_i}] Callback zip alindi: {hit_zip}", flush=True)
+                          break
+                  if round_done:
+                      break
+
+                  if poll_i % 6 == 5:
+                      st = kaggle_status(slug)
+                      cur_s = st.get("status", "")
+                      el_r = (time.time() - round_start) / 60.0
+                      print(f"[Tur {round_i} | {el_r:.1f} dk] attempt={attempt} slug={slug} status={cur_s}", flush=True)
+                      if cur_s == "queued":
+                          queued_mins += 1
+                          if queued_mins >= 10 and attempt < 4:
+                              attempt += 1
+                              queued_mins = 0
+                              ns, nz, np_res = submit_round_job(claim_name, resume_url)
+                              if np_res.returncode == 0:
+                                  slug, cb_zip = ns, nz
+                                  active_zips.add(cb_zip)
+                      else:
+                          queued_mins = 0
+                      if cur_s in ("error", "cancelAcknowledged"):
+                          print(f"[Tur {round_i}] Kaggle erken sonlandi ({cur_s}): {st.get('failureMessage')}. Son yedekten yeni tur baslatilacak!", flush=True)
+                          # Kilidi temizle
+                          for a2 in rel_now.get("assets", []):
+                              if a2["name"] == claim_name:
+                                  try:
+                                      gh_api("DELETE", f"/releases/assets/{a2['id']}")
+                                  except Exception:
+                                      pass
+                          break
+                      if cur_s == "complete" and el_r > 2.0:
+                          # Kaggle bitti ama zip gelmediyse (orn. SIGKILL) bir sonraki tura gec
+                          time.sleep(15)
+                          rel_chk2 = json.loads(gh_api("GET", "/releases/tags/_cmd_inbox"))
+                          if not any(a["name"] in active_zips for a in rel_chk2.get("assets", [])):
+                              print(f"[Tur {round_i}] Kaggle complete oldu (olasi SIGKILL), son 25-ep yedekten devam edilecek.", flush=True)
+                              for a2 in rel_chk2.get("assets", []):
+                                  if a2["name"] == claim_name:
+                                      try:
+                                          gh_api("DELETE", f"/releases/assets/{a2['id']}")
+                                      except Exception:
+                                          pass
+                              break
+
+              # Tur sonu: eger hedef epoch'a ulasildiysa donguyu bitir
+              prog_after, _ = get_v6_progress()
+              print(f"[Tur {round_i} Sonu] Guncel Epoch: {prog_after.get('epochs_total', 0)}/{target_epochs}", flush=True)
+              if int(prog_after.get("epochs_total", 0)) >= target_epochs:
+                  break
+              time.sleep(10)
+
+          for src_f, dst_f in [
+              ("out_bundle/result.json", "results/step3_nsf_v6_last_run.json"),
+              ("out_bundle/step3_nsf_v6_summary.json", "results/step3_nsf_v6_summary.json"),
+          ]:
+              if os.path.isfile(src_f):
+                  with open(src_f, "rb") as fi, open(dst_f, "wb") as fo:
+                      fo.write(fi.read())
+          PYEOF
+
+      - name: Sonucu depoya kaydet (rebase guvenceli)
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add results/step3_nsf_v6_*.json || true
+          if ! git diff --cached --quiet; then
+            git commit -m "results: nsf-hifigan v6 autopilot 450ep summary"
+            git pull --rebase origin main || true
+            git push origin HEAD:main || true
+          fi
+
+      - name: Sonucu yukle
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: command-result
+          path: out_bundle/
+          retention-days: 5
