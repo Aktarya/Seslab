@@ -1,19 +1,19 @@
 {
   "status": "ok",
-  "title": "Vocos-Pro v4 Egitimi Bitti (220 Epoch)",
-  "summary": "Val Mel: 1.2932 -> 0.5597 | Phase: 1.3034 (67.83 dk, 2x Tesla T4, VRAM: 5.08 GB).",
+  "title": "Vocos-Pro v4 Egitimi Bitti (230 Epoch)",
+  "summary": "Val Mel: 1.2932 -> 0.5102 | Phase: 1.297 (73.49 dk, 2x Tesla T4, VRAM: 5.08 GB).",
   "details": {
     "GPU": "2x Tesla T4",
     "VRAM / GPU": "5.08 GB",
-    "Epoch": "220",
-    "Train Phase": "1.3034",
+    "Epoch": "230",
+    "Train Phase": "1.297",
     "Val VTL Mel": "1.2932",
-    "Val Vocos v4 Mel": "0.5597",
-    "Val MR-STFT": "2.5383 -> 1.4735",
+    "Val Vocos v4 Mel": "0.5102",
+    "Val MR-STFT": "2.5383 -> 1.4086",
     "Model Boyutu": "153.96 MB",
-    "Sure": "67.83 dk"
+    "Sure": "73.49 dk"
   },
   "notify": true,
-  "notify_message": "Vocos-Pro v4 bitti! Val Mel: 1.2932 -> 0.5597",
-  "timestamp": "18:20:36 (TR)"
+  "notify_message": "Vocos-Pro v4 bitti! Val Mel: 1.2932 -> 0.5102",
+  "timestamp": "20:29:10 (TR)"
 }
