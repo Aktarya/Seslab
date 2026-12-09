@@ -1,0 +1,408 @@
+# @cd-meta {"inputs":["none","text"],"interactive":false,"default_button":"Vocos-Pro v4 Egitim Baslat","input_hint":"Ornek: epochs=220 lr=0.0003 resume=0"}
+name: Adim 3 (v4) - Vocos-Pro v4 Egitimi (Faz + Serbest Spektrum + F0)
+
+permissions:
+  contents: write
+
+on:
+  workflow_dispatch:
+    inputs:
+      user_input:
+        description: 'Opsiyonel: epochs=220 lr=0.0003 resume=0'
+        required: false
+        default: 'epochs=220 lr=0.0003 resume=0'
+      mode:
+        description: 'Calisma modu'
+        required: false
+        default: 'once'
+      run_tag:
+        description: 'Eslesme etiketi'
+        required: false
+        default: ''
+
+jobs:
+  train-vocos-v4:
+    runs-on: ubuntu-latest
+    timeout-minutes: 150
+    steps:
+      - name: Depoyu cek
+        uses: actions/checkout@v4
+
+      - name: Kaggle CLI kur
+        run: pip install -q kaggle
+
+      - name: Kaggle 2x T4 GPU uzerinde Vocos-Pro v4 egitimi
+        env:
+          KAGGLE_USERNAME: ${{ secrets.KAGGLE_USERNAME }}
+          KAGGLE_API_TOKEN: ${{ secrets.KAGGLE_API_TOKEN }}
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GITHUB_REPOSITORY: ${{ github.repository }}
+          USER_INPUT: ${{ github.event.inputs.user_input }}
+        run: |
+          mkdir -p ~/.kaggle kaggle_job out_bundle results
+          printf '%s' "$KAGGLE_API_TOKEN" > ~/.kaggle/access_token
+          chmod 600 ~/.kaggle/access_token
+
+          python3 - << 'PYEOF'
+          import os, json, time, random, zipfile, textwrap, datetime, subprocess, urllib.request, urllib.error
+
+          k_user = os.environ["KAGGLE_USERNAME"].strip()
+          k_token = os.environ["KAGGLE_API_TOKEN"].strip()
+          gh_token = os.environ["GITHUB_TOKEN"]
+          repo = os.environ["GITHUB_REPOSITORY"]
+          raw_in = os.environ.get("USER_INPUT", "").strip()
+
+          epochs = 220
+          lr = 0.0003
+          resume_mode = False
+          for part in raw_in.replace("|", " ").split():
+              low = part.lower()
+              if low.startswith("epochs=") or low.startswith("ep="):
+                  try:
+                      epochs = max(25, min(260, int(part.split("=", 1)[1])))
+                  except Exception:
+                      pass
+              elif low.startswith("lr="):
+                  try:
+                      lr = max(1e-5, min(1e-3, float(part.split("=", 1)[1])))
+                  except Exception:
+                      pass
+              elif low.startswith("resume="):
+                  val = part.split("=", 1)[1].strip().lower()
+                  resume_mode = val in ("1", "true", "yes", "evet")
+
+          warmup = 0 if resume_mode else 5
+          resume_url = f"https://github.com/{repo}/releases/download/vocos-pro-v4/vocos_v4_gen.pt" if resume_mode else ""
+          now_tr = (datetime.datetime.now(datetime.timezone.utc) + datetime.timedelta(hours=3)).strftime("%H:%M:%S")
+
+          def gh_api(method, path, data=None, extra=None):
+              h = {
+                  "Authorization": f"Bearer {gh_token}",
+                  "Accept": "application/vnd.github+json",
+                  "User-Agent": "Seslab-Vocos-v4"
+              }
+              if extra:
+                  h.update(extra)
+              url = path if path.startswith("http") else f"https://api.github.com/repos/{repo}{path}"
+              req = urllib.request.Request(url, data=data, headers=h, method=method)
+              with urllib.request.urlopen(req, timeout=240) as r:
+                  return r.read()
+
+          def ensure_release(tag, title, body):
+              try:
+                  return json.loads(gh_api("GET", f"/releases/tags/{tag}"))
+              except urllib.error.HTTPError as e:
+                  if e.code == 404:
+                      payload = json.dumps({
+                          "tag_name": tag,
+                          "name": title,
+                          "body": body,
+                          "draft": False,
+                          "prerelease": False
+                      }).encode("utf-8")
+                      return json.loads(gh_api("POST", "/releases", data=payload, extra={"Content-Type": "application/json"}))
+                  raise
+
+          def kaggle_status(slug_name):
+              try:
+                  req = urllib.request.Request(
+                      f"https://www.kaggle.com/api/v1/kernels/status?userName={k_user}&kernelSlug={slug_name}",
+                      headers={"Authorization": f"Bearer {k_token}", "User-Agent": "Seslab-Vocos-v4"}
+                  )
+                  with urllib.request.urlopen(req, timeout=20) as r:
+                      return json.loads(r.read().decode())
+              except Exception as e:
+                  return {"status": "unknown", "error": str(e)}
+
+          ensure_release(
+              "vocos-pro-v4",
+              "Vocos-Pro v4 (Faz + Serbest Spektrum + F0/Voicing/Enerji)",
+              "Anti-Wrapping Faz Kaybi, Serbest Spektrum ve 33-kanal F0/Voicing/Enerji kosullu Vocos-Pro v4 kontrol noktalari."
+          )
+          rel = json.loads(gh_api("GET", "/releases/tags/_cmd_inbox"))
+          upload_base = rel["upload_url"].split("{")[0]
+
+          k_template = '''
+          import os, sys, json, zipfile, subprocess, datetime, traceback, urllib.request
+
+          UPLOAD_BASE = __UPLOAD_BASE__
+          GH_TOKEN = __GH_TOKEN__
+          ZIP_NAME = __ZIP_NAME__
+          CLAIM_NAME = __CLAIM_NAME__
+          SLUG = __SLUG__
+          EPOCHS = __EPOCHS__
+          WARMUP = __WARMUP__
+          LR = __LR__
+          RESUME_URL = __RESUME_URL__
+          REPO = __REPO__
+
+          os.environ["GH_TOKEN"] = GH_TOKEN
+          os.environ["REPO"] = REPO
+          os.makedirs("out_vocos_v4", exist_ok=True)
+
+          def upload_zip():
+              with zipfile.ZipFile(ZIP_NAME, "w", zipfile.ZIP_DEFLATED) as zf:
+                  for fn in os.listdir("out_vocos_v4"):
+                      zf.write(os.path.join("out_vocos_v4", fn), fn)
+              with open(ZIP_NAME, "rb") as f:
+                  payload = f.read()
+              req = urllib.request.Request(
+                  UPLOAD_BASE + "?name=" + ZIP_NAME,
+                  data=payload,
+                  method="POST",
+                  headers={
+                      "Authorization": "Bearer " + GH_TOKEN,
+                      "Content-Type": "application/zip",
+                      "User-Agent": "Kaggle-Vocos-v4"
+                  }
+              )
+              urllib.request.urlopen(req, timeout=300).read()
+
+          try:
+              creq = urllib.request.Request(
+                  f"https://api.github.com/repos/{REPO}/releases/tags/_cmd_inbox",
+                  headers={"Authorization": "Bearer " + GH_TOKEN, "Accept": "application/vnd.github+json", "User-Agent": "Kaggle-Vocos-v4"}
+              )
+              rel_chk = json.loads(urllib.request.urlopen(creq, timeout=30).read().decode())
+              if any(a.get("name") == CLAIM_NAME for a in rel_chk.get("assets", [])):
+                  print("Kilit baska oturumda, GPU harcamadan cikiliyor.", flush=True)
+                  sys.exit(0)
+              try:
+                  lreq = urllib.request.Request(
+                      UPLOAD_BASE + "?name=" + CLAIM_NAME,
+                      data=SLUG.encode("utf-8"),
+                      method="POST",
+                      headers={"Authorization": "Bearer " + GH_TOKEN, "Content-Type": "text/plain", "User-Agent": "Kaggle-Vocos-v4"}
+                  )
+                  urllib.request.urlopen(lreq, timeout=30).read()
+              except Exception:
+                  print("Kilit alinamadi, cikiliyor.", flush=True)
+                  sys.exit(0)
+
+              train_url = f"https://raw.githubusercontent.com/{REPO}/main/scripts/train_vocos_v4.py"
+              req = urllib.request.Request(train_url, headers={"User-Agent": "Kaggle-Vocos-v4"})
+              with urllib.request.urlopen(req, timeout=60) as r, open("train_vocos_v4.py", "wb") as f:
+                  f.write(r.read())
+
+              cmd = [
+                  sys.executable, "train_vocos_v4.py",
+                  "--dataset-tag", "dataset-5h",
+                  "--epochs", str(EPOCHS),
+                  "--warmup-epochs", str(WARMUP),
+                  "--lr", str(LR),
+                  "--max-minutes", "75",
+                  "--backup-release", "vocos-pro-v4",
+                  "--out-dir", "out_vocos_v4"
+              ]
+              if RESUME_URL:
+                  cmd.extend(["--resume-url", RESUME_URL])
+              subprocess.check_call(cmd)
+
+              with open("out_vocos_v4/step3_vocos_v4_summary.json", "r", encoding="utf-8") as f:
+                  s = json.load(f)
+
+              now_tr = (datetime.datetime.now(datetime.timezone.utc) + datetime.timedelta(hours=3)).strftime("%H:%M:%S")
+              res = {
+                  "status": "ok",
+                  "title": f"Vocos-Pro v4 Egitimi Bitti ({s['epochs_completed']} Epoch)",
+                  "summary": f"Val Mel: {s['val_vtl_mel_l1']} -> {s['val_vocos_v4_mel_l1']} | Phase: {s['final_train_phase']} ({s['elapsed_min']} dk, {s['gpu']}, VRAM: {s['peak_vram_gb_per_gpu']} GB).",
+                  "details": {
+                      "GPU": s["gpu"],
+                      "VRAM / GPU": f"{s['peak_vram_gb_per_gpu']} GB",
+                      "Epoch": str(s["epochs_completed"]),
+                      "Train Phase": str(s["final_train_phase"]),
+                      "Val VTL Mel": str(s["val_vtl_mel_l1"]),
+                      "Val Vocos v4 Mel": str(s["val_vocos_v4_mel_l1"]),
+                      "Val MR-STFT": f"{s['val_vtl_mrstft']} -> {s['val_vocos_v4_mrstft']}",
+                      "Model Boyutu": f"{s['ckpt_mb']} MB",
+                      "Sure": f"{s['elapsed_min']} dk"
+                  },
+                  "notify": True,
+                  "notify_message": f"Vocos-Pro v4 bitti! Val Mel: {s['val_vtl_mel_l1']} -> {s['val_vocos_v4_mel_l1']}",
+                  "timestamp": f"{now_tr} (TR)"
+              }
+              with open("out_vocos_v4/result.json", "w", encoding="utf-8") as f:
+                  json.dump(res, f, ensure_ascii=False, indent=2)
+              upload_zip()
+          except Exception:
+              now_tr = (datetime.datetime.now(datetime.timezone.utc) + datetime.timedelta(hours=3)).strftime("%H:%M:%S")
+              err = {
+                  "status": "error",
+                  "title": "Vocos-Pro v4 Egitim Hatasi",
+                  "summary": traceback.format_exc()[-450:],
+                  "details": {"Slug": SLUG},
+                  "notify": True,
+                  "timestamp": f"{now_tr} (TR)"
+              }
+              with open("out_vocos_v4/result.json", "w", encoding="utf-8") as f:
+                  json.dump(err, f, ensure_ascii=False, indent=2)
+              upload_zip()
+          '''
+
+          claim_name = f"claim_v4_{random.randint(100000, 999999)}.txt"
+
+          def submit_kaggle_job():
+              rid = str(random.randint(100000, 999999))
+              sl = f"seslab-vocos-v4-{rid}"
+              cz = f"kaggle_vocos_v4_{rid}.zip"
+              meta = {
+                  "id": f"{k_user}/{sl}",
+                  "title": f"Seslab Vocos v4 {rid}",
+                  "code_file": "script.py",
+                  "language": "python",
+                  "kernel_type": "script",
+                  "is_private": True,
+                  "enable_gpu": True,
+                  "enable_tpu": False,
+                  "enable_internet": True,
+                  "dataset_sources": [],
+                  "competition_sources": [],
+                  "kernel_sources": []
+              }
+              with open("kaggle_job/kernel-metadata.json", "w", encoding="utf-8") as f:
+                  json.dump(meta, f, indent=2)
+              kc = (
+                  textwrap.dedent(k_template).lstrip()
+                  .replace("__UPLOAD_BASE__", json.dumps(upload_base))
+                  .replace("__GH_TOKEN__", json.dumps(gh_token))
+                  .replace("__ZIP_NAME__", json.dumps(cz))
+                  .replace("__CLAIM_NAME__", json.dumps(claim_name))
+                  .replace("__SLUG__", json.dumps(sl))
+                  .replace("__EPOCHS__", str(epochs))
+                  .replace("__WARMUP__", str(warmup))
+                  .replace("__LR__", str(lr))
+                  .replace("__RESUME_URL__", json.dumps(resume_url))
+                  .replace("__REPO__", json.dumps(repo))
+              )
+              with open("kaggle_job/script.py", "w", encoding="utf-8") as f:
+                  f.write(kc)
+              pr = subprocess.run(["kaggle", "kernels", "push", "-p", "kaggle_job"], capture_output=True, text=True)
+              return sl, cz, pr
+
+          slug, cb_zip, push = submit_kaggle_job()
+          active_zips = {cb_zip}
+          if push.returncode != 0:
+              out = {
+                  "status": "error",
+                  "title": "Kaggle Push Hatasi",
+                  "summary": (push.stderr or push.stdout).strip()[:400],
+                  "details": {"Slug": slug},
+                  "notify": True,
+                  "timestamp": f"{now_tr} (TR)"
+              }
+              with open("out_bundle/result.json", "w", encoding="utf-8") as f:
+                  json.dump(out, f, ensure_ascii=False, indent=2)
+              raise SystemExit(0)
+
+          found = False
+          attempt = 1
+          max_attempts = 4
+          queued_mins = 0
+          for poll_i in range(840):
+              time.sleep(10)
+              rel_now = json.loads(gh_api("GET", "/releases/tags/_cmd_inbox"))
+              for asset in rel_now.get("assets", []):
+                  if asset["name"] in active_zips:
+                      hit_zip = asset["name"]
+                      raw = gh_api("GET", f"/releases/assets/{asset['id']}", extra={"Accept": "application/octet-stream"})
+                      with open(hit_zip, "wb") as f:
+                          f.write(raw)
+                      with zipfile.ZipFile(hit_zip, "r") as zf:
+                          zf.extractall("out_bundle")
+                      try:
+                          gh_api("DELETE", f"/releases/assets/{asset['id']}")
+                      except Exception:
+                          pass
+                      for a2 in rel_now.get("assets", []):
+                          if a2["name"] == claim_name:
+                              try:
+                                  gh_api("DELETE", f"/releases/assets/{a2['id']}")
+                              except Exception:
+                                  pass
+                      found = True
+                      break
+              if found:
+                  break
+              if poll_i % 6 == 5:
+                  st = kaggle_status(slug)
+                  cur_s = st.get("status", "")
+                  print(f"[poll {(poll_i+1)*10}s] attempt={attempt} slug={slug} status={cur_s}", flush=True)
+                  if cur_s == "queued":
+                      queued_mins += 1
+                      if queued_mins >= 10 and attempt < max_attempts:
+                          attempt += 1
+                          queued_mins = 0
+                          new_slug, new_zip, new_push = submit_kaggle_job()
+                          if new_push.returncode == 0:
+                              slug, cb_zip = new_slug, new_zip
+                              active_zips.add(cb_zip)
+                  else:
+                      queued_mins = 0
+                  if cur_s == "error":
+                      out = {
+                          "status": "error",
+                          "title": "Kaggle Vocos-Pro v4 Hatasi",
+                          "summary": st.get("failureMessage") or "Kaggle cekirdegi hata ile sonlandi.",
+                          "details": {"Slug": slug},
+                          "notify": True,
+                          "timestamp": f"{now_tr} (TR)"
+                      }
+                      with open("out_bundle/result.json", "w", encoding="utf-8") as f:
+                          json.dump(out, f, ensure_ascii=False, indent=2)
+                      found = True
+                      break
+
+          if not found:
+              out = {
+                  "status": "error",
+                  "title": "Kaggle Zaman Asimi (140 dk)",
+                  "summary": "Kaggle Vocos-Pro v4 gorevi zaman asimina ugradi.",
+                  "details": {"Slug": slug},
+                  "notify": True,
+                  "timestamp": f"{now_tr} (TR)"
+              }
+              with open("out_bundle/result.json", "w", encoding="utf-8") as f:
+                  json.dump(out, f, ensure_ascii=False, indent=2)
+          else:
+              ckpt = "out_bundle/vocos_v4_gen.pt"
+              if os.path.isfile(ckpt):
+                  r_rel = json.loads(gh_api("GET", "/releases/tags/vocos-pro-v4"))
+                  for a in r_rel.get("assets", []):
+                      if a["name"] == "vocos_v4_gen.pt":
+                          try:
+                              gh_api("DELETE", f"/releases/assets/{a['id']}")
+                          except Exception:
+                              pass
+                  r_up = r_rel["upload_url"].split("{")[0]
+                  with open(ckpt, "rb") as f:
+                      ck_bytes = f.read()
+                  gh_api("POST", f"{r_up}?name=vocos_v4_gen.pt", data=ck_bytes, extra={"Content-Type": "application/octet-stream"})
+                  os.remove(ckpt)
+
+          for src_f, dst_f in [
+              ("out_bundle/result.json", "results/step3_vocos_v4_last_run.json"),
+              ("out_bundle/step3_vocos_v4_summary.json", "results/step3_vocos_v4_summary.json"),
+          ]:
+              if os.path.isfile(src_f):
+                  with open(src_f, "rb") as fi, open(dst_f, "wb") as fo:
+                      fo.write(fi.read())
+          PYEOF
+
+      - name: Sonucu depoya kaydet (rebase guvenceli)
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add results/step3_vocos_v4_*.json || true
+          if ! git diff --cached --quiet; then
+            git commit -m "results: vocos-pro v4 training summary"
+            git pull --rebase origin main || true
+            git push origin HEAD:main || true
+          fi
+
+      - name: Sonucu yukle
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: command-result
+          path: out_bundle/
+          retention-days: 3
