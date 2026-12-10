@@ -1,56 +1,56 @@
 {
   "status": "ok",
-  "title": "Katman-2 Restorasyon Bitti (52 Epoch)",
-  "summary": "Val Mel: 0.8657 -> nan | STFT: 1.6434 -> nan (70.76 dk)",
+  "title": "Katman-2 Restorasyon Bitti (85 Epoch)",
+  "summary": "Val Mel: 0.8667 -> 0.5713 | STFT: 1.646 -> 1.322 (70.63 dk)",
   "details": {
     "version": "Katman-2 DiffEQ/FIR + Hafif Restorasyon Agi (v6 373ep uzerinde)",
     "gpu": "2x Tesla T4",
-    "peak_vram_gb_per_gpu": 8.1,
+    "peak_vram_gb_per_gpu": 4.21,
     "params_m": 2.03,
-    "epochs_completed": 52,
+    "epochs_completed": 85,
     "val_clip": "clip_c4_1064.npz",
-    "val_v6_mel_l1": 0.8657,
-    "val_stage2_mel_l1": NaN,
-    "val_v6_mrstft": 1.6434,
-    "val_stage2_mrstft": NaN,
+    "val_v6_mel_l1": 0.8667,
+    "val_stage2_mel_l1": 0.5713,
+    "val_v6_mrstft": 1.646,
+    "val_stage2_mrstft": 1.322,
     "diag_v6": {
       "real_buzz_93_db": 5.62,
-      "gen_buzz_93_db": 8.14,
+      "gen_buzz_93_db": 6.57,
       "real_voiced": 699,
-      "gen_voiced": 639,
-      "f0_corr": 0.808,
-      "f0_med_err_hz": 1.38,
+      "gen_voiced": 636,
+      "f0_corr": 0.805,
+      "f0_med_err_hz": 1.43,
       "rms_real": 0.0867,
       "rms_gen": 0.0828,
       "band_diffs_db": {
-        "0-1k": -0.32,
-        "1-4k": -1.36,
-        "4-8k": -2.16,
-        "8-12k": -2.16
+        "0-1k": -0.33,
+        "1-4k": -1.3,
+        "4-8k": -2.13,
+        "8-12k": -2.24
       },
       "clip_samples": 0
     },
     "diag_stage2": {
       "real_buzz_93_db": 5.62,
-      "gen_buzz_93_db": NaN,
+      "gen_buzz_93_db": 6.79,
       "real_voiced": 699,
-      "gen_voiced": 0,
-      "f0_corr": 0.0,
-      "f0_med_err_hz": 0.0,
+      "gen_voiced": 633,
+      "f0_corr": 0.808,
+      "f0_med_err_hz": 1.43,
       "rms_real": 0.0867,
-      "rms_gen": NaN,
+      "rms_gen": 0.0809,
       "band_diffs_db": {
-        "0-1k": NaN,
-        "1-4k": NaN,
-        "4-8k": NaN,
-        "8-12k": NaN
+        "0-1k": -0.49,
+        "1-4k": -2.04,
+        "4-8k": -2.0,
+        "8-12k": -1.13
       },
       "clip_samples": 0
     },
     "ckpt_mb": 7.79,
-    "elapsed_min": 70.76,
-    "timestamp": "18:40:23 (TR)"
+    "elapsed_min": 70.63,
+    "timestamp": "21:00:55 (TR)"
   },
   "notify": true,
-  "timestamp": "18:40:28 (TR)"
+  "timestamp": "21:01:00 (TR)"
 }
