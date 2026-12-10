@@ -43,7 +43,15 @@ jobs:
           sr = 24000
 
           print("Loading nvidia/bigvgan_v2_24khz_100band_256x...", flush=True)
-          model = bigvgan.BigVGAN.from_pretrained("nvidia/bigvgan_v2_24khz_100band_256x", use_cuda_kernel=False)
+          from huggingface_hub import hf_hub_download
+          from env import AttrDict
+          cfg_path = hf_hub_download("nvidia/bigvgan_v2_24khz_100band_256x", "config.json")
+          pt_path = hf_hub_download("nvidia/bigvgan_v2_24khz_100band_256x", "bigvgan_generator.pt")
+          with open(cfg_path) as cf:
+              h = AttrDict(json.load(cf))
+          model = bigvgan.BigVGAN(h, use_cuda_kernel=False)
+          sd = torch.load(pt_path, map_location="cpu", weights_only=False)
+          model.load_state_dict(sd["generator"] if "generator" in sd else sd, strict=False)
           model.remove_weight_norm()
           model = model.eval()
 
