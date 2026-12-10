@@ -1,0 +1,46 @@
+{
+  "status": "ok",
+  "title": "Flow Matching + BigVGAN v2 Bitti (952 Epoch)",
+  "summary": "Val Mel100: 1.5188 -> 0.5567 | STFT: 1.4872 (68.73 dk)",
+  "details": {
+    "version": "Flow Matching (OT-CFM) + Hazir BigVGAN v2 (24 kHz, 100-bant)",
+    "gpu": "2x Tesla T4",
+    "peak_vram_gb_per_gpu": 1.7,
+    "params_m": 31.41,
+    "epochs_completed": 952,
+    "val_clip": "clip_c4_1064.npz",
+    "val_vtl_mel_l1": 1.5188,
+    "val_flow_mel_l1": 0.5559,
+    "val_post_bigvgan_mel_l1": 0.5567,
+    "val_mrstft": 1.4872,
+    "best_cfg": 1.35,
+    "cfg_mel_l1": {
+      "1.0": 0.5609,
+      "1.35": 0.5559
+    },
+    "diag": {
+      "real_buzz_93_db": 5.62,
+      "gen_buzz_93_db": 11.96,
+      "real_voiced": 699,
+      "gen_voiced": 613,
+      "f0_corr": 0.731,
+      "f0_med_err_hz": 8.85,
+      "rms_real": 0.0867,
+      "rms_gen": 0.0839,
+      "silence_p10_real_db": -55.84,
+      "silence_p10_gen_db": -56.16,
+      "band_diffs_db": {
+        "0-1k": -0.35,
+        "1-4k": 0.35,
+        "4-8k": -0.27,
+        "8-12k": -0.81
+      },
+      "clip_samples": 0
+    },
+    "ckpt_mb": 119.88,
+    "elapsed_min": 68.73,
+    "timestamp": "00:41:19 (TR)"
+  },
+  "notify": true,
+  "timestamp": "00:41:25 (TR)"
+}
