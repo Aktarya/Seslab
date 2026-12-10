@@ -198,17 +198,21 @@ class FlowMelNet(nn.Module):
 
 
 @torch.no_grad()
-def sample_ode_midpoint(model: nn.Module, cond: torch.Tensor, steps: int = 16, cfg_scale: float = 1.0, seed: int = 42) -> torch.Tensor:
-    """2nd-order Midpoint ODE solver from x_0 ~ N(0, I) to x_1 (normalized 100-band Mel)."""
+def sample_ode_midpoint(model: nn.Module, cond: torch.Tensor, steps: int = 32, cfg_scale: float = 1.0, sway_coef: float = -0.5, seed: int = 42) -> torch.Tensor:
+    """2nd-order Midpoint ODE solver with F5-TTS Sway Sampling time schedule."""
     B, _, T = cond.shape
     gen = torch.Generator(device=cond.device)
     gen.manual_seed(seed)
     x = torch.randn((B, N_MELS, T), generator=gen, device=cond.device, dtype=torch.float32)
     zero_cond = torch.zeros_like(cond) if cfg_scale != 1.0 else None
-    dt = 1.0 / steps
+
+    u = torch.linspace(0.0, 1.0, steps + 1, device=cond.device, dtype=torch.float32)
+    t_grid = u + sway_coef * (torch.cos(0.5 * math.pi * u) - 1.0 + u)
+    t_grid[0] = 0.0
+    t_grid[-1] = 1.0
 
     def vel(x_in, t_val):
-        t_b = torch.full((B,), t_val, device=cond.device, dtype=torch.float32)
+        t_b = torch.full((B,), float(t_val), device=cond.device, dtype=torch.float32)
         if cfg_scale == 1.0:
             return model(x_in, t_b, cond).float()
         v_c = model(x_in, t_b, cond).float()
@@ -216,7 +220,9 @@ def sample_ode_midpoint(model: nn.Module, cond: torch.Tensor, steps: int = 16, c
         return v_u + cfg_scale * (v_c - v_u)
 
     for i in range(steps):
-        t0 = i * dt
+        t0 = float(t_grid[i].item())
+        t1 = float(t_grid[i + 1].item())
+        dt = t1 - t0
         v0 = vel(x, t0)
         x_mid = x + 0.5 * dt * v0
         v_mid = vel(x_mid, t0 + 0.5 * dt)
@@ -347,7 +353,9 @@ def main():
     parser.add_argument("--seg-frames", type=int, default=256)
     parser.add_argument("--lr", type=float, default=3e-4)
     parser.add_argument("--p-uncond", type=float, default=0.10)
-    parser.add_argument("--ode-steps", type=int, default=16)
+    parser.add_argument("--resume-url", default="")
+    parser.add_argument("--ode-steps", type=int, default=32)
+    parser.add_argument("--sway-coef", type=float, default=-0.5)
     parser.add_argument("--max-minutes", type=float, default=68.0)
     args = parser.parse_args()
 
@@ -454,17 +462,44 @@ def main():
     net_ema = FlowMelNet(mel_dim=N_MELS, cond_dim=N_MELS + 33, dim=512, n_layers=12).to(device).eval()
     net_ema.load_state_dict(net_raw.state_dict())
 
+    start_ep = 0
+    if args.resume_url:
+        try:
+            res_path = os.path.join(args.data_dir, "resume_flow_mel_gen.pt")
+            print(f"Devam agirligi indiriliyor: {args.resume_url}", flush=True)
+            with urllib.request.urlopen(urllib.request.Request(args.resume_url, headers={"User-Agent": "Seslab-Flow"}), timeout=180) as r, open(res_path, "wb") as f:
+                shutil.copyfileobj(r, f)
+            ck = torch.load(res_path, map_location=device, weights_only=False)
+            net_raw.load_state_dict(ck["model"])
+            net_ema.load_state_dict(ck["model"])
+            start_ep = int(ck.get("epochs_completed", 0))
+            if "real_mean" in ck:
+                real_mean, real_std = ck["real_mean"].astype(np.float32), ck["real_std"].astype(np.float32)
+                vtl_mean, vtl_std = ck["vtl_mean"].astype(np.float32), ck["vtl_std"].astype(np.float32)
+                c33_mean, c33_std = ck["c33_mean"].astype(np.float32), ck["c33_std"].astype(np.float32)
+                ds.real_mean, ds.real_std = real_mean, real_std
+                ds.vtl_mean, ds.vtl_std = vtl_mean, vtl_std
+                ds.c33_mean, ds.c33_std = c33_mean, c33_std
+                val_cond_np = np.concatenate([(v_vm - vtl_mean) / vtl_std, (v_c33 - c33_mean) / c33_std], axis=0)
+                t_val_cond = torch.from_numpy(val_cond_np).unsqueeze(0).to(device)
+                t_real_mean = torch.from_numpy(real_mean).unsqueeze(0).to(device)
+                t_real_std = torch.from_numpy(real_std).unsqueeze(0).to(device)
+            print(f"Devam yuklendi! Baslangic epoch={start_ep} -> hedef={args.epochs}", flush=True)
+        except Exception as e:
+            print(f"Devam agirligi bulunamadi/yuklenemedi ({e}), sifirdan baslaniyor.", flush=True)
+
     n_params = sum(p.numel() for p in net_raw.parameters()) / 1e6
-    print(f"FlowMelNet: {n_params:.2f}M param | batch={args.batch_size} | seg_frames={args.seg_frames}", flush=True)
+    print(f"FlowMelNet: {n_params:.2f}M param | batch={args.batch_size} | seg_frames={args.seg_frames} | start_ep={start_ep}", flush=True)
 
     opt = torch.optim.AdamW(net_raw.parameters(), lr=args.lr, betas=(0.9, 0.99), weight_decay=1e-4)
-    warmup_ep = 30
+    rem_epochs = max(1, args.epochs - start_ep)
+    warmup_ep = 20
 
     def lr_lambda(ep_idx):
         if ep_idx < warmup_ep:
             return float(ep_idx + 1) / float(max(1, warmup_ep))
-        prog = float(ep_idx - warmup_ep) / float(max(1, args.epochs - warmup_ep))
-        return 0.05 + 0.95 * 0.5 * (1.0 + math.cos(math.pi * min(1.0, prog)))
+        prog = float(ep_idx - warmup_ep) / float(max(1, rem_epochs - warmup_ep))
+        return 0.08 + 0.92 * 0.5 * (1.0 + math.cos(math.pi * min(1.0, prog)))
 
     sched = torch.optim.lr_scheduler.LambdaLR(opt, lr_lambda)
     scaler = torch.amp.GradScaler("cuda", enabled=(use_cuda and not use_bf16))
@@ -473,9 +508,9 @@ def main():
     train_hist = []
     val_epochs, val_mel_hist = [], []
     t_train = time.time()
-    completed_ep = 0
+    completed_ep = start_ep
 
-    for ep in range(1, args.epochs + 1):
+    for ep in range(start_ep + 1, args.epochs + 1):
         net.train()
         ep_loss, steps = 0.0, 0
         for x1, cond in loader:
@@ -490,7 +525,7 @@ def main():
             else:
                 cond_in = cond
 
-            t = torch.rand(B, device=device)
+            t = torch.sigmoid(torch.randn(B, device=device) * 0.8)
             t_view = t.view(B, 1, 1)
             x0 = torch.randn_like(x1)
             x_t = (1.0 - (1.0 - SIGMA_MIN) * t_view) * x0 + t_view * x1
@@ -523,9 +558,9 @@ def main():
         completed_ep = ep
         train_hist.append(ep_loss / max(1, steps))
 
-        if ep == 1 or ep % 100 == 0 or ep == args.epochs:
+        if ep == start_ep + 1 or ep % 100 == 0 or ep == args.epochs:
             net_ema.eval()
-            mel_norm_pred = sample_ode_midpoint(net_ema, t_val_cond, steps=args.ode_steps, cfg_scale=1.0, seed=42)
+            mel_norm_pred = sample_ode_midpoint(net_ema, t_val_cond, steps=args.ode_steps, cfg_scale=1.0, sway_coef=args.sway_coef, seed=42)
             mel_pred = mel_norm_pred * t_real_std + t_real_mean
             val_mel = float(F.l1_loss(mel_pred, t_val_real_mel).item())
             val_epochs.append(ep)
@@ -544,8 +579,8 @@ def main():
 
     best_cfg, best_mel_l1, best_mel_pred = 1.0, 999.0, None
     cfg_results = {}
-    for cfg in [1.0, 1.35]:
-        mn = sample_ode_midpoint(net_ema, t_val_cond, steps=args.ode_steps, cfg_scale=cfg, seed=42)
+    for cfg in [1.0, 1.15]:
+        mn = sample_ode_midpoint(net_ema, t_val_cond, steps=args.ode_steps, cfg_scale=cfg, sway_coef=args.sway_coef, seed=42)
         mp = mn * t_real_std + t_real_mean
         ml1 = float(F.l1_loss(mp, t_val_real_mel).item())
         cfg_results[str(cfg)] = round(ml1, 4)
@@ -596,7 +631,7 @@ def main():
 
     # Plot training loss + unseen validation Mel L1
     fig, axes = plt.subplots(1, 2, figsize=(11, 4))
-    axes[0].plot(range(1, len(train_hist) + 1), train_hist, color="#2563eb", lw=1.8, label="Train OT-CFM Loss")
+    axes[0].plot(range(start_ep + 1, start_ep + 1 + len(train_hist)), train_hist, color="#2563eb", lw=1.8, label="Train OT-CFM Loss")
     axes[0].set_title("Flow Matching Egitim Kaybi")
     axes[0].set_xlabel("Epoch")
     axes[0].legend()
@@ -636,6 +671,17 @@ def main():
     }
     with open(os.path.join(args.out_dir, "step3_flow_summary.json"), "w", encoding="utf-8") as f:
         json.dump(summary, f, ensure_ascii=False, indent=2)
+    prog = {
+        "epochs_total": completed_ep,
+        "target_epochs": args.epochs,
+        "val_flow_mel_l1": round(best_mel_l1, 4),
+        "val_post_bigvgan_mel_l1": round(post_voc_mel_l1, 4),
+        "val_mrstft": round(val_mrstft, 4),
+        "f0_med_err_hz": diag["f0_med_err_hz"],
+        "timestamp": f"{now_tr} (TR)",
+    }
+    with open(os.path.join(args.out_dir, "flow_progress.json"), "w", encoding="utf-8") as f:
+        json.dump(prog, f, ensure_ascii=False, indent=2)
     print("DONE FLOW+BIGVGAN:", json.dumps(summary, ensure_ascii=False), flush=True)
 
 
