@@ -11,7 +11,7 @@ jobs:
       - name: Python ve bagimliliklari kur
         run: |
           pip install -q --no-cache-dir torch --index-url https://download.pytorch.org/whl/cpu
-          pip install -q --no-cache-dir huggingface_hub librosa scipy einops numpy soundfile
+          pip install -q --no-cache-dir huggingface_hub librosa scipy einops numpy soundfile matplotlib safetensors
           git clone --depth 1 https://github.com/NVIDIA/BigVGAN.git BigVGAN
 
       - name: BigVGAN v2 24kHz tavan kalite testini calistir
