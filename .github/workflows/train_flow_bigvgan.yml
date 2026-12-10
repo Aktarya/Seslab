@@ -1,0 +1,343 @@
+# @cd-meta {"inputs":["none","text"],"interactive":false,"default_button":"Flow Matching + BigVGAN v2 Baslat","input_hint":"Ornek: epochs=1500 lr=0.0003"}
+name: Adim 3 (Flow Matching + BigVGAN v2) - 100-Bant Mel Akisi
+
+permissions:
+  contents: write
+
+on:
+  workflow_dispatch:
+    inputs:
+      user_input:
+        description: 'Opsiyonel: epochs=1500 lr=0.0003'
+        required: false
+        default: 'epochs=1500 lr=0.0003'
+      mode:
+        description: 'Calisma modu'
+        required: false
+        default: 'once'
+      run_tag:
+        description: 'Eslesme etiketi'
+        required: false
+        default: ''
+
+jobs:
+  train-flow-bigvgan:
+    runs-on: ubuntu-latest
+    timeout-minutes: 140
+    steps:
+      - name: Depoyu cek
+        uses: actions/checkout@v4
+
+      - name: Kaggle CLI kur
+        run: pip install -q kaggle
+
+      - name: Kaggle 2x T4 uzerinde Flow Matching + BigVGAN v2 egitimi
+        env:
+          KAGGLE_USERNAME: ${{ secrets.KAGGLE_USERNAME }}
+          KAGGLE_API_TOKEN: ${{ secrets.KAGGLE_API_TOKEN }}
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GITHUB_REPOSITORY: ${{ github.repository }}
+          USER_INPUT: ${{ github.event.inputs.user_input }}
+        run: |
+          mkdir -p ~/.kaggle kaggle_job out_bundle results
+          printf '%s' "$KAGGLE_API_TOKEN" > ~/.kaggle/access_token
+          chmod 600 ~/.kaggle/access_token
+
+          python3 - << 'PYEOF'
+          import os, json, time, random, zipfile, textwrap, datetime, subprocess, urllib.request, urllib.error
+
+          k_user = os.environ["KAGGLE_USERNAME"].strip()
+          k_token = os.environ["KAGGLE_API_TOKEN"].strip()
+          gh_token = os.environ["GITHUB_TOKEN"]
+          repo = os.environ["GITHUB_REPOSITORY"]
+          raw_in = os.environ.get("USER_INPUT", "").strip()
+
+          epochs = 1500
+          lr = 0.0003
+          for part in raw_in.replace("|", " ").split():
+              low = part.lower()
+              if low.startswith("epochs=") or low.startswith("ep="):
+                  try:
+                      epochs = max(100, min(3000, int(part.split("=", 1)[1])))
+                  except Exception:
+                      pass
+              elif low.startswith("lr="):
+                  try:
+                      lr = max(1e-5, min(1e-3, float(part.split("=", 1)[1])))
+                  except Exception:
+                      pass
+
+          now_tr = (datetime.datetime.now(datetime.timezone.utc) + datetime.timedelta(hours=3)).strftime("%H:%M:%S")
+
+          def gh_api(method, path, data=None, extra=None):
+              h = {"Authorization": f"Bearer {gh_token}", "Accept": "application/vnd.github+json", "User-Agent": "Seslab-Flow"}
+              if extra:
+                  h.update(extra)
+              url = path if path.startswith("http") else f"https://api.github.com/repos/{repo}{path}"
+              req = urllib.request.Request(url, data=data, headers=h, method=method)
+              with urllib.request.urlopen(req, timeout=240) as r:
+                  return r.read()
+
+          def ensure_release(tag, title, body):
+              try:
+                  return json.loads(gh_api("GET", f"/releases/tags/{tag}"))
+              except urllib.error.HTTPError as e:
+                  if e.code == 404:
+                      payload = json.dumps({"tag_name": tag, "name": title, "body": body, "draft": False, "prerelease": False}).encode("utf-8")
+                      return json.loads(gh_api("POST", "/releases", data=payload, extra={"Content-Type": "application/json"}))
+                  raise
+
+          def kaggle_status(slug_name):
+              try:
+                  req = urllib.request.Request(
+                      f"https://www.kaggle.com/api/v1/kernels/status?userName={k_user}&kernelSlug={slug_name}",
+                      headers={"Authorization": f"Bearer {k_token}", "User-Agent": "Seslab-Flow"}
+                  )
+                  with urllib.request.urlopen(req, timeout=20) as r:
+                      return json.loads(r.read().decode())
+              except Exception as e:
+                  return {"status": "unknown", "error": str(e)}
+
+          ensure_release(
+              "flow-bigvgan-v1",
+              "Adim 3 - Flow Matching (OT-CFM) + BigVGAN v2 (24 kHz)",
+              "VTL + 33 fiziksel parametreden 100-bant 24 kHz Mel ureten Conditional Flow Matching modeli (hazir BigVGAN v2 ile uyumlu)."
+          )
+          rel = json.loads(gh_api("GET", "/releases/tags/_cmd_inbox"))
+          upload_base = rel["upload_url"].split("{")[0]
+
+          k_template = '''
+          import os, sys, time, json, zipfile, subprocess, datetime, traceback, urllib.request
+
+          UPLOAD_BASE = __UPLOAD_BASE__
+          GH_TOKEN = __GH_TOKEN__
+          ZIP_NAME = __ZIP_NAME__
+          CLAIM_NAME = __CLAIM_NAME__
+          SLUG = __SLUG__
+          EPOCHS = __EPOCHS__
+          LR = __LR__
+          REPO = __REPO__
+
+          os.environ["GH_TOKEN"] = GH_TOKEN
+          os.environ["REPO"] = REPO
+          os.makedirs("out_flow", exist_ok=True)
+
+          def upload_zip():
+              with zipfile.ZipFile(ZIP_NAME, "w", zipfile.ZIP_DEFLATED) as zf:
+                  for fn in os.listdir("out_flow"):
+                      zf.write(os.path.join("out_flow", fn), fn)
+              with open(ZIP_NAME, "rb") as f:
+                  payload = f.read()
+              req = urllib.request.Request(
+                  UPLOAD_BASE + "?name=" + ZIP_NAME,
+                  data=payload,
+                  method="POST",
+                  headers={"Authorization": "Bearer " + GH_TOKEN, "Content-Type": "application/zip", "User-Agent": "Kaggle-Flow"}
+              )
+              urllib.request.urlopen(req, timeout=300).read()
+
+          try:
+              creq = urllib.request.Request(
+                  f"https://api.github.com/repos/{REPO}/releases/tags/_cmd_inbox",
+                  headers={"Authorization": "Bearer " + GH_TOKEN, "Accept": "application/vnd.github+json", "User-Agent": "Kaggle-Flow"}
+              )
+              rel_chk = json.loads(urllib.request.urlopen(creq, timeout=30).read().decode())
+              if any(a.get("name") == CLAIM_NAME for a in rel_chk.get("assets", [])):
+                  sys.exit(0)
+              try:
+                  lreq = urllib.request.Request(
+                      UPLOAD_BASE + "?name=" + CLAIM_NAME,
+                      data=SLUG.encode("utf-8"),
+                      method="POST",
+                      headers={"Authorization": "Bearer " + GH_TOKEN, "Content-Type": "text/plain", "User-Agent": "Kaggle-Flow"}
+                  )
+                  urllib.request.urlopen(lreq, timeout=30).read()
+              except Exception:
+                  sys.exit(0)
+
+              subprocess.check_call([sys.executable, "-m", "pip", "install", "-q", "einops", "huggingface_hub", "safetensors"])
+              if not os.path.isdir("BigVGAN"):
+                  subprocess.check_call(["git", "clone", "--depth", "1", "https://github.com/NVIDIA/BigVGAN.git", "BigVGAN"])
+
+              train_url = f"https://raw.githubusercontent.com/{REPO}/main/scripts/train_flow_bigvgan.py?t={int(time.time())}"
+              req = urllib.request.Request(train_url, headers={"User-Agent": "Kaggle-Flow"})
+              with urllib.request.urlopen(req, timeout=60) as r, open("train_flow_bigvgan.py", "wb") as f:
+                  f.write(r.read())
+
+              subprocess.check_call([
+                  sys.executable, "train_flow_bigvgan.py",
+                  "--dataset-tag", "dataset-5h",
+                  "--bigvgan-dir", "BigVGAN",
+                  "--epochs", str(EPOCHS),
+                  "--lr", str(LR),
+                  "--max-minutes", "68",
+                  "--out-dir", "out_flow"
+              ])
+
+              with open("out_flow/step3_flow_summary.json", "r", encoding="utf-8") as f:
+                  s = json.load(f)
+              now_s = (datetime.datetime.now(datetime.timezone.utc) + datetime.timedelta(hours=3)).strftime("%H:%M:%S")
+              res = {
+                  "status": "ok",
+                  "title": f"Flow Matching + BigVGAN v2 Bitti ({s['epochs_completed']} Epoch)",
+                  "summary": f"Val Mel100: {s['val_vtl_mel_l1']} -> {s['val_post_bigvgan_mel_l1']} | STFT: {s['val_mrstft']} ({s['elapsed_min']} dk)",
+                  "details": s,
+                  "notify": True,
+                  "timestamp": f"{now_s} (TR)"
+              }
+              with open("out_flow/result.json", "w", encoding="utf-8") as f:
+                  json.dump(res, f, ensure_ascii=False, indent=2)
+              upload_zip()
+          except Exception:
+              now_s = (datetime.datetime.now(datetime.timezone.utc) + datetime.timedelta(hours=3)).strftime("%H:%M:%S")
+              err = {
+                  "status": "error",
+                  "title": "Flow Matching + BigVGAN v2 Hatasi",
+                  "summary": traceback.format_exc()[-500:],
+                  "details": {"Slug": SLUG},
+                  "notify": True,
+                  "timestamp": f"{now_s} (TR)"
+              }
+              with open("out_flow/result.json", "w", encoding="utf-8") as f:
+                  json.dump(err, f, ensure_ascii=False, indent=2)
+              upload_zip()
+          '''
+
+          claim_name = f"claim_flow_{random.randint(100000, 999999)}.txt"
+
+          def submit_kaggle_job():
+              rid = str(random.randint(100000, 999999))
+              sl = f"seslab-flow-{rid}"
+              cz = f"kaggle_flow_{rid}.zip"
+              meta = {
+                  "id": f"{k_user}/{sl}",
+                  "title": f"Seslab Flow BigVGAN {rid}",
+                  "code_file": "script.py",
+                  "language": "python",
+                  "kernel_type": "script",
+                  "is_private": True,
+                  "enable_gpu": True,
+                  "enable_tpu": False,
+                  "enable_internet": True,
+                  "dataset_sources": [],
+                  "competition_sources": [],
+                  "kernel_sources": []
+              }
+              with open("kaggle_job/kernel-metadata.json", "w", encoding="utf-8") as f:
+                  json.dump(meta, f, indent=2)
+              kc = (
+                  textwrap.dedent(k_template).lstrip()
+                  .replace("__UPLOAD_BASE__", json.dumps(upload_base))
+                  .replace("__GH_TOKEN__", json.dumps(gh_token))
+                  .replace("__ZIP_NAME__", json.dumps(cz))
+                  .replace("__CLAIM_NAME__", json.dumps(claim_name))
+                  .replace("__SLUG__", json.dumps(sl))
+                  .replace("__EPOCHS__", str(epochs))
+                  .replace("__LR__", str(lr))
+                  .replace("__REPO__", json.dumps(repo))
+              )
+              with open("kaggle_job/script.py", "w", encoding="utf-8") as f:
+                  f.write(kc)
+              pr = subprocess.run(["kaggle", "kernels", "push", "-p", "kaggle_job"], capture_output=True, text=True)
+              return sl, cz, pr
+
+          slug, cb_zip, push = submit_kaggle_job()
+          active_zips = {cb_zip}
+          if push.returncode != 0:
+              out = {"status": "error", "title": "Kaggle Push Hatasi", "summary": (push.stderr or push.stdout).strip()[:400], "details": {"Slug": slug}, "notify": True, "timestamp": f"{now_tr} (TR)"}
+              with open("out_bundle/result.json", "w", encoding="utf-8") as f:
+                  json.dump(out, f, ensure_ascii=False, indent=2)
+              raise SystemExit(0)
+
+          found = False
+          attempt = 1
+          queued_mins = 0
+          for poll_i in range(720):
+              time.sleep(10)
+              rel_now = json.loads(gh_api("GET", "/releases/tags/_cmd_inbox"))
+              for asset in rel_now.get("assets", []):
+                  if asset["name"] in active_zips:
+                      hit_zip = asset["name"]
+                      raw = gh_api("GET", f"/releases/assets/{asset['id']}", extra={"Accept": "application/octet-stream"})
+                      with open(hit_zip, "wb") as f:
+                          f.write(raw)
+                      with zipfile.ZipFile(hit_zip, "r") as zf:
+                          zf.extractall("out_bundle")
+                      try:
+                          gh_api("DELETE", f"/releases/assets/{asset['id']}")
+                      except Exception:
+                          pass
+                      for a2 in rel_now.get("assets", []):
+                          if a2["name"] == claim_name:
+                              try:
+                                  gh_api("DELETE", f"/releases/assets/{a2['id']}")
+                              except Exception:
+                                  pass
+                      found = True
+                      break
+              if found:
+                  break
+              if poll_i % 6 == 5:
+                  st = kaggle_status(slug)
+                  cur_s = st.get("status", "")
+                  print(f"[poll {(poll_i+1)*10}s] attempt={attempt} slug={slug} status={cur_s}", flush=True)
+                  if cur_s == "queued":
+                      queued_mins += 1
+                      if queued_mins >= 10 and attempt < 4:
+                          attempt += 1
+                          queued_mins = 0
+                          ns, nz, np_res = submit_kaggle_job()
+                          if np_res.returncode == 0:
+                              slug, cb_zip = ns, nz
+                              active_zips.add(cb_zip)
+                  else:
+                      queued_mins = 0
+                  if cur_s == "error":
+                      out = {"status": "error", "title": "Kaggle Flow Hatasi", "summary": st.get("failureMessage") or "Kaggle hata ile sonlandi.", "details": {"Slug": slug}, "notify": True, "timestamp": f"{now_tr} (TR)"}
+                      with open("out_bundle/result.json", "w", encoding="utf-8") as f:
+                          json.dump(out, f, ensure_ascii=False, indent=2)
+                      found = True
+                      break
+
+          if found:
+              ckpt = "out_bundle/flow_mel_gen.pt"
+              if os.path.isfile(ckpt):
+                  r_rel = json.loads(gh_api("GET", "/releases/tags/flow-bigvgan-v1"))
+                  for a in r_rel.get("assets", []):
+                      if a["name"] == "flow_mel_gen.pt":
+                          try:
+                              gh_api("DELETE", f"/releases/assets/{a['id']}")
+                          except Exception:
+                              pass
+                  r_up = r_rel["upload_url"].split("{")[0]
+                  with open(ckpt, "rb") as f:
+                      gh_api("POST", f"{r_up}?name=flow_mel_gen.pt", data=f.read(), extra={"Content-Type": "application/octet-stream"})
+                  os.remove(ckpt)
+
+          for src_f, dst_f in [
+              ("out_bundle/result.json", "results/step3_flow_last_run.json"),
+              ("out_bundle/step3_flow_summary.json", "results/step3_flow_summary.json"),
+          ]:
+              if os.path.isfile(src_f):
+                  with open(src_f, "rb") as fi, open(dst_f, "wb") as fo:
+                      fo.write(fi.read())
+          PYEOF
+
+      - name: Sonucu depoya kaydet (rebase guvenceli)
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add results/step3_flow_*.json || true
+          if ! git diff --cached --quiet; then
+            git commit -m "results: flow matching + bigvgan v2 summary"
+            git pull --rebase origin main || true
+            git push origin HEAD:main || true
+          fi
+
+      - name: Sonucu yukle
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: command-result
+          path: out_bundle/
+          retention-days: 5
