@@ -1,0 +1,25 @@
+{
+  "version": "NSF-HiFiGAN v6 (Resize-Conv + RMS-Gated Source + Snake1d + MPD/MRD + EMA)",
+  "gpu": "2x Tesla T4",
+  "peak_vram_gb_per_gpu": 3.25,
+  "generator_params_m": 12.62,
+  "epochs_total": 188,
+  "target_epochs": 450,
+  "done": false,
+  "val_clip": "clip_c4_1064.npz",
+  "val_vtl_mel_l1": 1.4742,
+  "val_nsf_v6_mel_l1": 1.0591,
+  "val_vtl_mrstft": 2.714,
+  "val_nsf_v6_mrstft": 1.6855,
+  "acoustic_diag": {
+    "real_buzz_93_db": 5.62,
+    "gen_buzz_93_db": 5.15,
+    "real_voiced": 699,
+    "gen_voiced": 628,
+    "f0_corr": 0.85,
+    "f0_med_err_hz": 1.32,
+    "clip_samples": 0
+  },
+  "round_elapsed_min": 76.42,
+  "timestamp": "07:29:37 (TR)"
+}
