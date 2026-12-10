@@ -1,0 +1,49 @@
+{
+  "version": "Katman-2 DiffEQ/FIR + Hafif Restorasyon Agi (v6 373ep uzerinde)",
+  "gpu": "2x Tesla T4",
+  "peak_vram_gb_per_gpu": 8.1,
+  "params_m": 2.03,
+  "epochs_completed": 52,
+  "val_clip": "clip_c4_1064.npz",
+  "val_v6_mel_l1": 0.8657,
+  "val_stage2_mel_l1": NaN,
+  "val_v6_mrstft": 1.6434,
+  "val_stage2_mrstft": NaN,
+  "diag_v6": {
+    "real_buzz_93_db": 5.62,
+    "gen_buzz_93_db": 8.14,
+    "real_voiced": 699,
+    "gen_voiced": 639,
+    "f0_corr": 0.808,
+    "f0_med_err_hz": 1.38,
+    "rms_real": 0.0867,
+    "rms_gen": 0.0828,
+    "band_diffs_db": {
+      "0-1k": -0.32,
+      "1-4k": -1.36,
+      "4-8k": -2.16,
+      "8-12k": -2.16
+    },
+    "clip_samples": 0
+  },
+  "diag_stage2": {
+    "real_buzz_93_db": 5.62,
+    "gen_buzz_93_db": NaN,
+    "real_voiced": 699,
+    "gen_voiced": 0,
+    "f0_corr": 0.0,
+    "f0_med_err_hz": 0.0,
+    "rms_real": 0.0867,
+    "rms_gen": NaN,
+    "band_diffs_db": {
+      "0-1k": NaN,
+      "1-4k": NaN,
+      "4-8k": NaN,
+      "8-12k": NaN
+    },
+    "clip_samples": 0
+  },
+  "ckpt_mb": 7.79,
+  "elapsed_min": 70.76,
+  "timestamp": "18:40:23 (TR)"
+}
