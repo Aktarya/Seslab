@@ -309,8 +309,9 @@ class DiffEQRestorer(nn.Module):
             ResBlockSnake(48, kernel_size=7, dilations=(1, 3, 5)),
         ])
         self.wav_act = Snake1d(48)
-        self.wav_out = weight_norm(nn.Conv1d(48, 1, 7, padding=3))
-        nn.init.zeros_(self.wav_out.weight_v)
+        self.wav_out = nn.Conv1d(48, 1, 7, padding=3)
+        nn.init.zeros_(self.wav_out.weight)
+        nn.init.zeros_(self.wav_out.bias)
 
     def forward(self, wav_in: torch.Tensor, cond: torch.Tensor) -> torch.Tensor:
         # wav_in: [B, L], cond: [B, 113, T]
@@ -577,7 +578,7 @@ def main():
     parser.add_argument("--epochs", type=int, default=200)
     parser.add_argument("--warmup-epochs", type=int, default=5)
     parser.add_argument("--batch-size", type=int, default=32)
-    parser.add_argument("--seg-frames", type=int, default=128)
+    parser.add_argument("--seg-frames", type=int, default=64)
     parser.add_argument("--lr", type=float, default=3e-4)
     parser.add_argument("--max-minutes", type=float, default=70.0)
     args = parser.parse_args()
@@ -741,6 +742,9 @@ def main():
                     ap, fp = mpd(real, fake, "gen")
                     ar, fr = mrd(real, fake, "gen")
                     loss_g = loss_g + (ap.mean() + ar.mean()) + 2.0 * (fp.mean() + fr.mean())
+
+            if not torch.isfinite(loss_g):
+                raise RuntimeError(f"NaN/Inf tespit edildi! Epoch {ep}, step {steps}, mel={loss_mel.item()}, stft={loss_stft.item()}")
 
             opt_g.zero_grad(set_to_none=True)
             if scaler.is_enabled():
