@@ -1,0 +1,118 @@
+name: Test BigVGAN v2 (24kHz) Tavan Kalite Testi
+
+on:
+  workflow_dispatch:
+
+jobs:
+  test-bigvgan:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - name: Python ve bagimliliklari kur
+        run: |
+          pip install -q --no-cache-dir torch --index-url https://download.pytorch.org/whl/cpu
+          pip install -q --no-cache-dir huggingface_hub librosa scipy einops numpy soundfile
+          git clone --depth 1 https://github.com/NVIDIA/BigVGAN.git BigVGAN
+
+      - name: BigVGAN v2 24kHz tavan kalite testini calistir
+        run: |
+          python3 - << 'PYEOF'
+          import os, sys, glob, json, time, wave, tarfile, urllib.request
+          import numpy as np
+          import torch
+          sys.path.insert(0, os.path.abspath("BigVGAN"))
+          import bigvgan
+          from meldataset import get_mel_spectrogram
+
+          t0 = time.time()
+          os.makedirs("out_bigvgan", exist_ok=True)
+
+          # Download last chunk from dataset-5h and grab clip_c4_1064.npz (same unseen val clip!)
+          chunk_url = "https://github.com/Aktarya/Seslab/releases/download/dataset-5h/seslab_5h_chunk_4.tar.gz"
+          print("Downloading chunk:", chunk_url, flush=True)
+          urllib.request.urlretrieve(chunk_url, "chunk.tar.gz")
+          with tarfile.open("chunk.tar.gz", "r:gz") as tf:
+              tf.extractall("chunk_data")
+          npzs = sorted(glob.glob("chunk_data/**/*.npz", recursive=True))
+          val_npz = [p for p in npzs if "1064" in os.path.basename(p)]
+          val_path = val_npz[0] if val_npz else npzs[-1]
+          print("Val clip:", os.path.basename(val_path), flush=True)
+
+          d = np.load(val_path)
+          orig = d["real_int16"].astype(np.float32) / 32768.0
+          sr = 24000
+
+          print("Loading nvidia/bigvgan_v2_24khz_100band_256x...", flush=True)
+          model = bigvgan.BigVGAN.from_pretrained("nvidia/bigvgan_v2_24khz_100band_256x", use_cuda_kernel=False)
+          model.remove_weight_norm()
+          model = model.eval()
+
+          wav_t = torch.from_numpy(orig).unsqueeze(0)
+          with torch.inference_mode():
+              mel = get_mel_spectrogram(wav_t, model.h)
+              t_inf = time.time()
+              y_hat = model(mel)
+              inf_sec = time.time() - t_inf
+
+          rec = y_hat.squeeze().cpu().numpy()
+          L = min(len(orig), len(rec))
+          orig, rec = orig[:L], rec[:L]
+
+          # Recompute mel L1 between orig and reconstructed
+          with torch.inference_mode():
+              mel_rec = get_mel_spectrogram(torch.from_numpy(rec).unsqueeze(0), model.h)
+              T_m = min(mel.shape[-1], mel_rec.shape[-1])
+              mel_l1 = float(torch.nn.functional.l1_loss(mel_rec[..., :T_m], mel[..., :T_m]).item())
+
+          def save_wav(path, x):
+              pcm = (np.clip(x, -0.99, 0.99) * 32767.0).astype(np.int16)
+              with wave.open(path, "wb") as wf:
+                  wf.setnchannels(1)
+                  wf.setsampwidth(2)
+                  wf.setframerate(sr)
+                  wf.writeframes(pcm.tobytes())
+
+          save_wav("out_bigvgan/bigvgan_orijinal.wav", orig)
+          save_wav("out_bigvgan/bigvgan_v2_cikti.wav", rec)
+
+          # Spectral band diffs + 93.75 Hz buzz
+          Sr = np.abs(np.fft.rfft(orig)) ** 2
+          Sg = np.abs(np.fft.rfft(rec)) ** 2
+          fr = np.fft.rfftfreq(len(orig), d=1.0 / sr)
+          bands = {}
+          for name, f1, f2 in [("0-1k", 0, 1000), ("1-4k", 1000, 4000), ("4-8k", 4000, 8000), ("8-12k", 8000, 12000)]:
+              m = (fr >= f1) & (fr < f2)
+              bands[name] = round(float(10.0 * np.log10((np.mean(Sg[m]) + 1e-12) / (np.mean(Sr[m]) + 1e-12))), 2)
+
+          def buzz93(w):
+              env = np.abs(w)
+              freqs = np.fft.rfftfreq(len(env), d=1.0 / sr)
+              ef = np.abs(np.fft.rfft(env - np.mean(env)))
+              ef_db = 20.0 * np.log10(ef + 1e-12)
+              m_pk = (freqs >= 92.5) & (freqs <= 95.0)
+              m_bg = ((freqs >= 75.0) & (freqs <= 90.0)) | ((freqs >= 98.0) & (freqs <= 115.0))
+              return round(float(np.max(ef_db[m_pk]) - np.median(ef_db[m_bg])), 2)
+
+          summary = {
+              "model": "nvidia/bigvgan_v2_24khz_100band_256x (zero-shot, fine-tune yok)",
+              "val_clip": os.path.basename(val_path),
+              "duration_sec": round(L / sr, 2),
+              "cpu_inference_sec": round(inf_sec, 2),
+              "mel_l1_100band": round(mel_l1, 4),
+              "real_buzz_93_db": buzz93(orig),
+              "bigvgan_buzz_93_db": buzz93(rec),
+              "band_diffs_db": bands,
+              "rms_real": round(float(np.sqrt(np.mean(orig**2))), 4),
+              "rms_bigvgan": round(float(np.sqrt(np.mean(rec**2))), 4),
+              "total_sec": round(time.time() - t0, 1),
+          }
+          with open("out_bigvgan/bigvgan_test_summary.json", "w") as f:
+              json.dump(summary, f, indent=2)
+          print("DONE:", json.dumps(summary, indent=2), flush=True)
+          PYEOF
+
+      - name: Sonuclari yukle
+        uses: actions/upload-artifact@v4
+        with:
+          name: bigvgan-test-result
+          path: out_bigvgan/
