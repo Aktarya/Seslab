@@ -1,0 +1,60 @@
+name: Test Google Drive API (15MB Resumable)
+
+on:
+  workflow_dispatch:
+
+jobs:
+  verify_gdrive:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+      - name: Drive API 15MB Yukleme, Indirme ve SHA256 Dogrulamasi
+        env:
+          GDRIVE_CLIENT_ID: ${{ secrets.GDRIVE_CLIENT_ID }}
+          GDRIVE_CLIENT_SECRET: ${{ secrets.GDRIVE_CLIENT_SECRET }}
+          GDRIVE_REFRESH_TOKEN: ${{ secrets.GDRIVE_REFRESH_TOKEN }}
+        run: |
+          python3 - << 'EOF'
+          import hashlib, os, subprocess, time
+
+          def sha256(path):
+              h = hashlib.sha256()
+              with open(path, "rb") as f:
+                  for chunk in iter(lambda: f.read(1024 * 1024), b""):
+                      h.update(chunk)
+              return h.hexdigest()
+
+          # 1) Klasor agacini kur
+          for d in ["Projeler/Seslab/datasets", "Projeler/Seslab/models", "Projeler/Seslab/audio"]:
+              subprocess.run(["python3", "scripts/gdrive_sync.py", "mkdir", "--remote-dir", d], check=True)
+
+          # 2) 15 MB rastgele dosya olustur ve resumable upload ile yukle
+          src = "/tmp/test_15mb.bin"
+          dst = "/tmp/test_15mb_down.bin"
+          with open(src, "wb") as f:
+              f.write(os.urandom(15 * 1024 * 1024))
+          h_orig = sha256(src)
+
+          t0 = time.perf_counter()
+          subprocess.run(["python3", "scripts/gdrive_sync.py", "upload", "--local", src, "--remote-dir", "Projeler/Seslab"], check=True)
+          up_s = time.perf_counter() - t0
+          print(f"UPLOAD OK: 15.0 MB in {up_s:.2f}s ({15.0/up_s:.2f} MB/s)")
+
+          # 3) Geri indir ve SHA256 eslesmesini dogrula
+          t1 = time.perf_counter()
+          subprocess.run(["python3", "scripts/gdrive_sync.py", "download", "--remote-dir", "Projeler/Seslab", "--name", "test_15mb.bin", "--local", dst], check=True)
+          dl_s = time.perf_counter() - t1
+          h_down = sha256(dst)
+          assert h_orig == h_down, f"SHA256 mismatch! {h_orig} != {h_down}"
+          print(f"DOWNLOAD + SHA256 MATCH OK: {h_down[:16]}... in {dl_s:.2f}s ({15.0/dl_s:.2f} MB/s)")
+
+          # 4) 15 MB cop test dosyasini sil, yerine kucuk dogrulama notu birak
+          subprocess.run(["python3", "scripts/gdrive_sync.py", "delete", "--remote-dir", "Projeler/Seslab", "--name", "test_15mb.bin"], check=True)
+          with open("/tmp/baglanti_dogrulandi.txt", "w", encoding="utf-8") as f:
+              f.write(f"Seslab Google Drive API v3 (drive.file) dogrulandi.\n15 MB upload: {up_s:.2f}s | download: {dl_s:.2f}s | SHA256: {h_orig}\n")
+          subprocess.run(["python3", "scripts/gdrive_sync.py", "upload", "--local", "/tmp/baglanti_dogrulandi.txt", "--remote-dir", "Projeler/Seslab"], check=True)
+          subprocess.run(["python3", "scripts/gdrive_sync.py", "list", "--remote-dir", "Projeler/Seslab"], check=True)
+          EOF
