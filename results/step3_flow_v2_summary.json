@@ -1,0 +1,40 @@
+{
+  "version": "Flow Matching v2 (Harmonik F0 + 12-Blok 49ch + Delta-Mel) + BigVGAN v2",
+  "gpu": "2x Tesla T4",
+  "peak_vram_gb_per_gpu": 1.84,
+  "params_m": 31.79,
+  "epochs_completed": 2280,
+  "val_clip": "clip_c4_1064.npz",
+  "val_vtl_mel_l1": 1.5188,
+  "val_flow_mel_l1": 0.4871,
+  "val_post_bigvgan_mel_l1": 0.4997,
+  "val_mrstft": 1.2549,
+  "best_cfg": 1.0,
+  "cfg_mel_l1": {
+    "1.0": 0.4871,
+    "1.25": 0.4929,
+    "1.35": 0.4956
+  },
+  "diag": {
+    "real_buzz_93_db": 5.62,
+    "gen_buzz_93_db": 5.61,
+    "real_voiced": 699,
+    "gen_voiced": 606,
+    "f0_corr": 0.802,
+    "f0_med_err_hz": 1.65,
+    "rms_real": 0.0867,
+    "rms_gen": 0.075,
+    "silence_p10_real_db": -55.84,
+    "silence_p10_gen_db": -56.65,
+    "band_diffs_db": {
+      "0-1k": -1.26,
+      "1-4k": -1.27,
+      "4-8k": -1.46,
+      "8-12k": -2.13
+    },
+    "clip_samples": 0
+  },
+  "ckpt_mb": 121.33,
+  "elapsed_min": 68.8,
+  "timestamp": "16:33:46 (TR)"
+}
