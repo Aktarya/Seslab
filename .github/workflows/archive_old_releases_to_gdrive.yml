@@ -1,0 +1,111 @@
+name: Archive Old Releases to Google Drive
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  archive_to_drive:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+      - name: Eski Modelleri ve 50dk Veri Setlerini Drive'a Tasi ve Dogrula
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GDRIVE_CLIENT_ID: ${{ secrets.GDRIVE_CLIENT_ID }}
+          GDRIVE_CLIENT_SECRET: ${{ secrets.GDRIVE_CLIENT_SECRET }}
+          GDRIVE_REFRESH_TOKEN: ${{ secrets.GDRIVE_REFRESH_TOKEN }}
+        run: |
+          python3 - << 'EOF'
+          import json, os, sys, time, urllib.error, urllib.request
+          sys.path.insert(0, "scripts")
+          from gdrive_sync import GDriveClient
+
+          REPO = os.environ["GITHUB_REPOSITORY"]
+          TOKEN = os.environ["GITHUB_TOKEN"]
+          GH_HEADERS = {
+              "Authorization": f"Bearer {TOKEN}",
+              "Accept": "application/vnd.github+json",
+              "User-Agent": "Seslab-Archive-Mover",
+          }
+
+          # Tasinacak eski surumler (aktif dataset-5h ve flow-bigvgan-v2 korunur!)
+          TARGETS = {
+              "flow-bigvgan-v1": "Projeler/Seslab/models/archive/flow-bigvgan-v1",
+              "stage2-restorer-v1": "Projeler/Seslab/models/archive/stage2-restorer-v1",
+              "nsf-hifigan-v6": "Projeler/Seslab/models/archive/nsf-hifigan-v6",
+              "vocos-pro-v4": "Projeler/Seslab/models/archive/vocos-pro-v4",
+              "vocos-pro-5h": "Projeler/Seslab/models/archive/vocos-pro-5h",
+              "vocos-pro-v1": "Projeler/Seslab/models/archive/vocos-pro-v1",
+              "refiner-v1": "Projeler/Seslab/models/archive/refiner-v1",
+              "dataset-v2": "Projeler/Seslab/datasets/archive/dataset-v2",
+              "dataset-v1": "Projeler/Seslab/datasets/archive/dataset-v1",
+          }
+
+          def gh_req(method, url):
+              req = urllib.request.Request(url, headers=GH_HEADERS, method=method)
+              with urllib.request.urlopen(req, timeout=60) as r:
+                  raw = r.read()
+                  return json.loads(raw.decode()) if raw else {}
+
+          client = GDriveClient()
+          os.makedirs("/tmp/archive_work", exist_ok=True)
+          moved_bytes = 0
+          moved_releases = []
+
+          for tag, remote_dir in TARGETS.items():
+              try:
+                  rel = gh_req("GET", f"https://api.github.com/repos/{REPO}/releases/tags/{tag}")
+              except urllib.error.HTTPError as e:
+                  if e.code == 404:
+                      print(f"[SKIP] {tag} zaten yok.")
+                      continue
+                  raise
+
+              assets = rel.get("assets", [])
+              print(f"\n=== [{tag}] -> {remote_dir} ({len(assets)} dosya) ===", flush=True)
+              all_verified = True
+
+              for a in assets:
+                  name = a["name"]
+                  expected_size = int(a["size"])
+                  dl_url = a["browser_download_url"]
+                  local_path = os.path.join("/tmp/archive_work", f"{tag}__{name}")
+
+                  t0 = time.perf_counter()
+                  dreq = urllib.request.Request(dl_url, headers={"User-Agent": "Seslab-Archive-Mover"})
+                  with urllib.request.urlopen(dreq, timeout=300) as r, open(local_path, "wb") as f:
+                      while True:
+                          buf = r.read(1024 * 1024)
+                          if not buf:
+                              break
+                          f.write(buf)
+                  dl_size = os.path.getsize(local_path)
+                  assert dl_size == expected_size, f"Indirme boyut uyusmazligi: {dl_size} != {expected_size}"
+
+                  up_res = client.upload_file(local_path, remote_dir, remote_name=name)
+                  up_size = int(up_res.get("size", -1))
+                  assert up_size == expected_size, f"Drive boyut uyusmazligi: {up_size} != {expected_size}"
+
+                  os.remove(local_path)
+                  moved_bytes += expected_size
+                  dt = time.perf_counter() - t0
+                  print(f"  [OK] {name} ({expected_size/(1024*1024):.2f} MB) -> Drive'a dogrulandi ({dt:.1f}s)", flush=True)
+
+              if all_verified:
+                  # Release'i ve tag'i GitHub'dan temizle
+                  gh_req("DELETE", f"https://api.github.com/repos/{REPO}/releases/{rel['id']}")
+                  try:
+                      gh_req("DELETE", f"https://api.github.com/repos/{REPO}/git/refs/tags/{tag}")
+                  except Exception:
+                      pass
+                  moved_releases.append(tag)
+                  print(f"  [CLEANED] GitHub release & tag silindi: {tag}", flush=True)
+
+          print(f"\nTAMAMLANDI! Tasinan: {len(moved_releases)} surum, {moved_bytes/(1024*1024):.2f} MB Drive'a aktarildi ve GitHub'dan temizlendi.")
+          EOF
