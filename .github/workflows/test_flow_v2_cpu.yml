@@ -1,0 +1,111 @@
+name: Test Flow Matching v2 (2280ep) CPU Sentez
+
+on:
+  workflow_dispatch:
+
+jobs:
+  test-flow-v2-cpu:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - name: Depoyu cek
+        uses: actions/checkout@v4
+
+      - name: Bagimliliklari kur
+        run: |
+          pip install -q --no-cache-dir torch --index-url https://download.pytorch.org/whl/cpu
+          pip install -q --no-cache-dir huggingface_hub librosa scipy einops numpy soundfile matplotlib safetensors
+          git clone --depth 1 https://github.com/NVIDIA/BigVGAN.git BigVGAN
+
+      - name: Flow Matching v2 (2280ep) ses sentezi (CFG 1.0 & 1.25)
+        run: |
+          python3 - << 'PYEOF'
+          import os, sys, glob, json, time, tarfile, urllib.request
+          import numpy as np
+          import torch
+          import torch.nn.functional as F
+
+          sys.path.insert(0, os.path.abspath("scripts"))
+          import train_flow_v2 as tf2
+
+          t0 = time.time()
+          os.makedirs("out_v2_cpu", exist_ok=True)
+          device = torch.device("cpu")
+
+          bv, h_bv, get_mel = tf2.load_bigvgan_v2("BigVGAN", device)
+
+          chunk_url = "https://github.com/Aktarya/Seslab/releases/download/dataset-5h/seslab_5h_chunk_4.tar.gz"
+          urllib.request.urlretrieve(chunk_url, "chunk4.tar.gz")
+          with tarfile.open("chunk4.tar.gz", "r:gz") as tf:
+              tf.extractall("chunk4")
+          npzs = sorted(glob.glob("chunk4/**/*.npz", recursive=True))
+          val_path = [p for p in npzs if "1064" in os.path.basename(p)][0]
+
+          d = np.load(val_path)
+          r_f32 = d["real_int16"].astype(np.float32) / 32768.0
+          v_f32 = d["vtl_int16"].astype(np.float32) / 32768.0
+          m16 = (d["motor30_f16"] if "motor30_f16" in d else d["motor30"]).astype(np.float32)
+
+          with torch.inference_mode():
+              rm = get_mel(torch.from_numpy(r_f32).unsqueeze(0), h_bv).squeeze(0).numpy()
+              vm = get_mel(torch.from_numpy(v_f32).unsqueeze(0), h_bv).squeeze(0).numpy()
+          n_fr = min(len(m16), rm.shape[-1], vm.shape[-1])
+          rm, vm = rm[:, :n_fr].astype(np.float32), vm[:, :n_fr].astype(np.float32)
+          r_f32 = r_f32[:n_fr * tf2.HOP_LENGTH]
+          f5 = tf2.extract_f0_voicing_energy(r_f32, n_fr)
+          c33 = np.concatenate([m16[:n_fr], f5[:, 1:4]], axis=1).T.astype(np.float32)
+
+          ckpt_url = "https://github.com/Aktarya/Seslab/releases/download/flow-bigvgan-v2/flow_v2_gen.pt"
+          urllib.request.urlretrieve(ckpt_url, "flow_v2_gen.pt")
+          ck = torch.load("flow_v2_gen.pt", map_location=device, weights_only=False)
+
+          net = tf2.FlowMelNetV2(mel_dim=tf2.N_MELS, phys_dim=33, n_f0_harm=8, dim=512, n_layers=12).eval()
+          net.load_state_dict(ck["model"])
+
+          real_mean, real_std = ck["real_mean"].astype(np.float32), ck["real_std"].astype(np.float32)
+          vtl_mean, vtl_std = ck["vtl_mean"].astype(np.float32), ck["vtl_std"].astype(np.float32)
+          c33_mean, c33_std = ck["c33_mean"].astype(np.float32), ck["c33_std"].astype(np.float32)
+
+          cond_np = np.concatenate([(vm - vtl_mean) / vtl_std, (c33 - c33_mean) / c33_std], axis=0)
+          t_cond = torch.from_numpy(cond_np).unsqueeze(0)
+          t_rmean = torch.from_numpy(real_mean).unsqueeze(0)
+          t_rstd = torch.from_numpy(real_std).unsqueeze(0)
+          t_real_mel = torch.from_numpy(rm).unsqueeze(0)
+
+          tf2.write_wav_24k("out_v2_cpu/flow_v2_orijinal.wav", r_f32)
+
+          summary = {"epochs": int(ck.get("epochs_completed", 0)), "results": {}}
+          for cfg, tag in [(1.0, "cfg10"), (1.25, "cfg125")]:
+              with torch.inference_mode():
+                  mel_n = tf2.sample_ode_midpoint(net, t_cond, steps=32, cfg_scale=cfg, sway_coef=-0.5, seed=42)
+                  mel_p = mel_n * t_rstd + t_rmean
+                  wav_g = bv(mel_p).squeeze().numpy()
+                  L = min(len(r_f32), len(wav_g))
+                  wg = wav_g[:L]
+                  wr = r_f32[:L]
+                  mg = get_mel(torch.from_numpy(wg).unsqueeze(0), h_bv)
+                  mr = get_mel(torch.from_numpy(wr).unsqueeze(0), h_bv)
+                  Tm = min(mg.shape[-1], mr.shape[-1])
+                  pre_mel = float(F.l1_loss(mel_p, t_real_mel).item())
+                  post_mel = float(F.l1_loss(mg[..., :Tm], mr[..., :Tm]).item())
+                  stft = tf2.mr_stft_loss(torch.from_numpy(wg).unsqueeze(0), torch.from_numpy(wr).unsqueeze(0))
+              tf2.write_wav_24k(f"out_v2_cpu/flow_v2_2280_{tag}.wav", wg)
+              summary["results"][tag] = {
+                  "cfg": cfg,
+                  "pre_mel_l1": round(pre_mel, 4),
+                  "post_mel_l1": round(post_mel, 4),
+                  "mrstft": round(stft, 4),
+                  "diag": tf2.full_acoustic_report(wr, wg),
+              }
+
+          summary["elapsed_sec"] = round(time.time() - t0, 1)
+          with open("out_v2_cpu/v2_cpu_summary.json", "w") as f:
+              json.dump(summary, f, indent=2)
+          print("DONE:", json.dumps(summary, indent=2), flush=True)
+          PYEOF
+
+      - name: Sonuclari yukle
+        uses: actions/upload-artifact@v4
+        with:
+          name: flow-v2-cpu-result
+          path: out_v2_cpu/
