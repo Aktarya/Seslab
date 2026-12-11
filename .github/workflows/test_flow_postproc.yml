@@ -1,0 +1,126 @@
+name: Test Flow 3000ep CFG=1.25 + Zamansal Yumusatma
+
+on:
+  workflow_dispatch:
+
+jobs:
+  test-flow-postproc:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - name: Depoyu cek
+        uses: actions/checkout@v4
+
+      - name: Bagimliliklari kur
+        run: |
+          pip install -q --no-cache-dir torch --index-url https://download.pytorch.org/whl/cpu
+          pip install -q --no-cache-dir huggingface_hub librosa scipy einops numpy soundfile matplotlib safetensors
+          git clone --depth 1 https://github.com/NVIDIA/BigVGAN.git BigVGAN
+
+      - name: CFG=1.25 ve zamansal Mel yumusatma testi
+        run: |
+          python3 - << 'PYEOF'
+          import os, sys, glob, json, time, tarfile, urllib.request
+          import numpy as np
+          import torch
+          import torch.nn.functional as F
+
+          sys.path.insert(0, os.path.abspath("scripts"))
+          import train_flow_bigvgan as tfb
+
+          t0 = time.time()
+          os.makedirs("out_test", exist_ok=True)
+          device = torch.device("cpu")
+
+          # 1. Load BigVGAN v2
+          bv, h_bv, get_mel = tfb.load_bigvgan_v2("BigVGAN", device)
+
+          # 2. Download chunk 4 & get clip_c4_1064.npz
+          chunk_url = "https://github.com/Aktarya/Seslab/releases/download/dataset-5h/seslab_5h_chunk_4.tar.gz"
+          urllib.request.urlretrieve(chunk_url, "chunk4.tar.gz")
+          with tarfile.open("chunk4.tar.gz", "r:gz") as tf:
+              tf.extractall("chunk4")
+          npzs = sorted(glob.glob("chunk4/**/*.npz", recursive=True))
+          val_path = [p for p in npzs if "1064" in os.path.basename(p)][0]
+
+          d = np.load(val_path)
+          r_f32 = d["real_int16"].astype(np.float32) / 32768.0
+          v_f32 = d["vtl_int16"].astype(np.float32) / 32768.0
+          m16 = (d["motor30_f16"] if "motor30_f16" in d else d["motor30"]).astype(np.float32)
+
+          with torch.inference_mode():
+              rm = get_mel(torch.from_numpy(r_f32).unsqueeze(0), h_bv).squeeze(0).numpy()
+              vm = get_mel(torch.from_numpy(v_f32).unsqueeze(0), h_bv).squeeze(0).numpy()
+          n_fr = min(len(m16), rm.shape[-1], vm.shape[-1])
+          rm, vm = rm[:, :n_fr].astype(np.float32), vm[:, :n_fr].astype(np.float32)
+          r_f32 = r_f32[:n_fr * tfb.HOP_LENGTH]
+          f5 = tfb.extract_f0_voicing_energy(r_f32, n_fr)
+          c33 = np.concatenate([m16[:n_fr], f5[:, 1:4]], axis=1).T.astype(np.float32)
+
+          # 3. Download 3000ep Flow Matching checkpoint
+          ckpt_url = "https://github.com/Aktarya/Seslab/releases/download/flow-bigvgan-v1/flow_mel_gen.pt"
+          urllib.request.urlretrieve(ckpt_url, "flow_mel_gen.pt")
+          ck = torch.load("flow_mel_gen.pt", map_location=device, weights_only=False)
+
+          net = tfb.FlowMelNet(mel_dim=tfb.N_MELS, cond_dim=tfb.N_MELS + 33, dim=512, n_layers=12).eval()
+          net.load_state_dict(ck["model"])
+
+          real_mean, real_std = ck["real_mean"].astype(np.float32), ck["real_std"].astype(np.float32)
+          vtl_mean, vtl_std = ck["vtl_mean"].astype(np.float32), ck["vtl_std"].astype(np.float32)
+          c33_mean, c33_std = ck["c33_mean"].astype(np.float32), ck["c33_std"].astype(np.float32)
+
+          cond_np = np.concatenate([(vm - vtl_mean) / vtl_std, (c33 - c33_mean) / c33_std], axis=0)
+          t_cond = torch.from_numpy(cond_np).unsqueeze(0)
+          t_rmean = torch.from_numpy(real_mean).unsqueeze(0)
+          t_rstd = torch.from_numpy(real_std).unsqueeze(0)
+          t_real_mel = torch.from_numpy(rm).unsqueeze(0)
+
+          # 4. Sample CFG=1.25 with 32 Sway steps
+          with torch.inference_mode():
+              mel_n = tfb.sample_ode_midpoint(net, t_cond, steps=32, cfg_scale=1.25, sway_coef=-0.5, seed=42)
+              mel_125 = mel_n * t_rstd + t_rmean
+
+              # Gentle 3-tap temporal smoothing [0.12, 0.76, 0.12] to reduce inter-frame Mel jitter/grit
+              k = torch.tensor([[[0.12, 0.76, 0.12]]], dtype=torch.float32).repeat(tfb.N_MELS, 1, 1)
+              mel_125_sm = F.conv1d(F.pad(mel_125, (1, 1), mode="replicate"), k, groups=tfb.N_MELS)
+
+              wav_125 = bv(mel_125).squeeze().numpy()
+              wav_125_sm = bv(mel_125_sm).squeeze().numpy()
+
+          L = min(len(r_f32), len(wav_125), len(wav_125_sm))
+          r_f32, wav_125, wav_125_sm = r_f32[:L], wav_125[:L], wav_125_sm[:L]
+
+          tfb.write_wav_24k("out_test/flow3000_cfg125.wav", wav_125)
+          tfb.write_wav_24k("out_test/flow3000_cfg125_smooth.wav", wav_125_sm)
+
+          def eval_one(wav_g, mel_p):
+              with torch.inference_mode():
+                  mg = get_mel(torch.from_numpy(wav_g).unsqueeze(0), h_bv)
+                  mr = get_mel(torch.from_numpy(r_f32).unsqueeze(0), h_bv)
+                  Tm = min(mg.shape[-1], mr.shape[-1])
+                  post_mel = float(F.l1_loss(mg[..., :Tm], mr[..., :Tm]).item())
+                  pre_mel = float(F.l1_loss(mel_p, t_real_mel).item())
+                  stft = tfb.mr_stft_loss(torch.from_numpy(wav_g).unsqueeze(0), torch.from_numpy(r_f32).unsqueeze(0))
+              return {
+                  "pre_mel_l1": round(pre_mel, 4),
+                  "post_mel_l1": round(post_mel, 4),
+                  "mrstft": round(stft, 4),
+                  "diag": tfb.full_acoustic_report(r_f32, wav_g),
+              }
+
+          summary = {
+              "epochs": int(ck.get("epochs_completed", 3000)),
+              "cfg125": eval_one(wav_125, mel_125),
+              "cfg125_smooth": eval_one(wav_125_sm, mel_125_sm),
+              "elapsed_sec": round(time.time() - t0, 1),
+          }
+          with open("out_test/postproc_summary.json", "w") as f:
+              json.dump(summary, f, indent=2)
+          print("DONE:", json.dumps(summary, indent=2), flush=True)
+          PYEOF
+
+      - name: Sonuclari yukle
+        uses: actions/upload-artifact@v4
+        with:
+          name: flow-postproc-result
+          path: out_test/
