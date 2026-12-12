@@ -1,0 +1,151 @@
+name: Adim 2d - Guvenli Bolge + DAgger Vekil VTL v2 Egitimi (Colab L4)
+
+permissions:
+  contents: write
+
+on:
+  workflow_dispatch:
+    inputs:
+      gpu:
+        description: 'Colab GPU tipi (L4, T4, A100)'
+        required: false
+        default: 'L4'
+      n_dagger:
+        description: 'Gercek VTL ile uretilecek DAgger klip sayisi'
+        required: false
+        default: '120'
+
+jobs:
+  vtl-dagger-colab:
+    runs-on: ubuntu-latest
+    timeout-minutes: 55
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Colab CLI (L4) uzerinde Teshis + DAgger Vekil VTL v2 Calistir
+        env:
+          COLAB_REFRESH_TOKEN: ${{ secrets.COLAB_REFRESH_TOKEN }}
+          GITHUB_REPOSITORY: ${{ github.repository }}
+          GDRIVE_CLIENT_ID: ${{ secrets.GDRIVE_CLIENT_ID }}
+          GDRIVE_CLIENT_SECRET: ${{ secrets.GDRIVE_CLIENT_SECRET }}
+          GDRIVE_REFRESH_TOKEN: ${{ secrets.GDRIVE_REFRESH_TOKEN }}
+          TARGET_GPU: ${{ github.event.inputs.gpu || 'L4' }}
+          N_DAGGER: ${{ github.event.inputs.n_dagger || '120' }}
+        run: |
+          pip install -q google-colab-cli
+          mkdir -p out_bundle results
+
+          echo "=== DRIVE'DAN ESKI VEKIL MODEL INDIRILIYOR ==="
+          python3 - << 'PYEOF'
+          import sys
+          sys.path.insert(0, "scripts")
+          from gdrive_sync import GDriveClient
+          gd = GDriveClient()
+          gd.download_file("Projeler/Seslab/models/vtl-surrogate-v1", "vtl_surrogate_gen.pt", "/tmp/vtl_surrogate_gen.pt")
+          PYEOF
+
+          python3 - << 'EOF'
+          import json, os
+          tok = os.environ["COLAB_REFRESH_TOKEN"].strip()
+          adc = {
+              "type": "authorized_user",
+              "client_id": "764086051850-6qr4p6gpi6hn506pt8ejuq83di341hur.apps.googleusercontent.com",
+              "client_secret": "d-FL95Q19q7MQmFpd7hHD0Ty",
+              "refresh_token": tok,
+          }
+          with open("/tmp/colab_adc.json", "w") as f:
+              json.dump(adc, f)
+          os.chmod("/tmp/colab_adc.json", 0o600)
+          EOF
+
+          export GOOGLE_APPLICATION_CREDENTIALS=/tmp/colab_adc.json
+          SESSION="seslab-dagger"
+
+          cleanup() {
+            echo "=== COLAB VM KAPATILIYOR ==="
+            colab --auth=adc stop -s "$SESSION" || true
+            echo "=== BITIS KREDI DURUMU ==="
+            colab --auth=adc usage || true
+          }
+          trap cleanup EXIT
+
+          echo "=== BASLANGIC KREDI DURUMU ==="
+          colab --auth=adc usage || true
+
+          colab --auth=adc new -s "$SESSION" --gpu "$TARGET_GPU"
+          colab --auth=adc upload -s "$SESSION" /tmp/vtl_surrogate_gen.pt /content/vtl_surrogate_gen.pt
+
+          cat << PYEOF > /tmp/run_dagger.py
+          import os, subprocess, sys, time
+          t0 = time.time()
+          def run(cmd):
+              print(">>>", cmd, flush=True)
+              p = subprocess.Popen(cmd, shell=True, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, bufsize=1)
+              for line in p.stdout:
+                  sys.stdout.write(line)
+                  sys.stdout.flush()
+              rc = p.wait()
+              if rc != 0:
+                  raise RuntimeError(f"Hata ({rc}): {cmd}")
+
+          os.chdir("/content")
+          run("rm -rf /content/Seslab /content/out_dagger /content/out_dagger.tar.gz")
+          run("git clone --depth 1 https://github.com/${GITHUB_REPOSITORY}.git /content/Seslab")
+          run("pip install -q vocaltractlab-cython librosa scipy soundfile")
+          run(
+              "python3 -u /content/Seslab/scripts/train_vtl_surrogate_dagger.py "
+              "--repo ${GITHUB_REPOSITORY} "
+              "--old-ckpt /content/vtl_surrogate_gen.pt "
+              "--out-dir /content/out_dagger "
+              "--n-dagger ${N_DAGGER} "
+              "--retrain-epochs 220"
+          )
+          run("tar -czf /content/out_dagger.tar.gz -C /content/out_dagger .")
+          print(f"COLAB_TOPLAM_SURE_SN: {time.time() - t0:.1f}", flush=True)
+          PYEOF
+
+          colab --auth=adc exec -s "$SESSION" --timeout 3600 -f /tmp/run_dagger.py
+          colab --auth=adc download -s "$SESSION" /content/out_dagger.tar.gz ./out_bundle/out_dagger.tar.gz
+          tar -xzf ./out_bundle/out_dagger.tar.gz -C ./out_bundle/
+          ls -la ./out_bundle/
+
+          python3 - << 'PYEOF'
+          import os, sys, shutil
+          sys.path.insert(0, "scripts")
+          from gdrive_sync import GDriveClient
+          gd = GDriveClient()
+
+          ckpt_p = "out_bundle/vtl_surrogate_v2_dagger.pt"
+          if os.path.isfile(ckpt_p):
+              gd.upload_file(ckpt_p, "Projeler/Seslab/models/vtl-surrogate-v2")
+              print("Drive MODEL yuklendi: vtl_surrogate_v2_dagger.pt", flush=True)
+
+          for fn in sorted(os.listdir("out_bundle")):
+              if fn.endswith((".wav", ".png", ".json")):
+                  fp = os.path.join("out_bundle", fn)
+                  gd.upload_file(fp, "Projeler/Seslab/audio/vtl-dagger-v2")
+                  shutil.copy2(fp, os.path.join("results", fn))
+          shutil.copy2("out_bundle/vtl_dagger_summary.json", "results/step2d_vtl_dagger_summary.json")
+          PYEOF
+
+      - name: Ses ve grafik paketini Artifact olarak yukle
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: vtl-dagger-results
+          path: |
+            results/vtl_E*.wav
+            results/vtl_dagger_grafik.png
+            results/vtl_dagger_summary.json
+          if-no-files-found: ignore
+
+      - name: Ozeti repoya kaydet
+        if: success()
+        run: |
+          git config user.name "Seslab Bot"
+          git config user.email "bot@seslab.local"
+          git add results/step2d_vtl_dagger_summary.json
+          git diff --cached --quiet || git commit -m "Update Step 2d DAgger VTL Surrogate v2 summary"
+          git push
