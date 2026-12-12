@@ -1,0 +1,53 @@
+name: Test Google Colab CLI (Headless ADC)
+
+on:
+  workflow_dispatch:
+    inputs:
+      gpu:
+        description: 'GPU tipi (T4, L4, A100)'
+        required: false
+        default: 'T4'
+
+jobs:
+  verify_colab_cli:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+      - name: google-colab-cli kur ve headless GPU testi yap
+        env:
+          COLAB_REFRESH_TOKEN: ${{ secrets.COLAB_REFRESH_TOKEN }}
+          TARGET_GPU: ${{ github.event.inputs.gpu || 'T4' }}
+        run: |
+          pip install -q google-colab-cli
+
+          python3 - << 'EOF'
+          import json, os
+          tok = os.environ["COLAB_REFRESH_TOKEN"].strip()
+          adc = {
+              "type": "authorized_user",
+              "client_id": "764086051850-6qr4p6gpi6hn506pt8ejuq83di341hur.apps.googleusercontent.com",
+              "client_secret": "d-FL95Q19q7MQmFpd7hHD0Ty",
+              "refresh_token": tok,
+          }
+          with open("/tmp/colab_adc.json", "w") as f:
+              json.dump(adc, f)
+          os.chmod("/tmp/colab_adc.json", 0o600)
+          EOF
+
+          cat << 'PYEOF' > /tmp/check_gpu.py
+          import subprocess, torch
+          print("COLAB_CLI_OK!")
+          print("PyTorch:", torch.__version__, "| CUDA:", torch.cuda.is_available())
+          if torch.cuda.is_available():
+              print("GPU:", torch.cuda.get_device_name(0), "| VRAM GB:", round(torch.cuda.get_device_properties(0).total_memory / (1024**3), 2))
+              print("BF16 supported:", torch.cuda.is_bf16_supported())
+          print(subprocess.check_output(["nvidia-smi", "--query-gpu=name,memory.total,driver_version", "--format=csv,noheader"]).decode().strip())
+          PYEOF
+
+          export GOOGLE_APPLICATION_CREDENTIALS=/tmp/colab_adc.json
+          colab --auth=adc version
+          colab --auth=adc run --gpu "$TARGET_GPU" /tmp/check_gpu.py
