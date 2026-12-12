@@ -1,0 +1,81 @@
+{
+  "version": "VTL Surrogate (Geometric Glottis) + 5-Way Motor30 Opt",
+  "gpu": "1x NVIDIA L4",
+  "surrogate_params_m": 7.34,
+  "best_surrogate_vtl_mel_l1": 0.3451,
+  "val_clip": "clip_c4_1064.npz",
+  "ablation_real_vtl": {
+    "A_raw": {
+      "mel100_l1": 1.5117,
+      "mrstft": 2.6699,
+      "f0_corr": 0.724,
+      "f0_med_err_hz": 37.96,
+      "real_voiced": 601,
+      "gen_voiced": 1154,
+      "band_diffs_db": {
+        "0-1k": 4.46,
+        "1-4k": 2.03,
+        "4-8k": -2.78,
+        "8-12k": -3.06
+      }
+    },
+    "B_f0gate": {
+      "mel100_l1": 2.6422,
+      "mrstft": 2.946,
+      "f0_corr": 0.673,
+      "f0_med_err_hz": 3.74,
+      "real_voiced": 601,
+      "gen_voiced": 293,
+      "band_diffs_db": {
+        "0-1k": -14.2,
+        "1-4k": -11.95,
+        "4-8k": -1.24,
+        "8-12k": 0.44
+      }
+    },
+    "C1_optonly": {
+      "mel100_l1": 1.1043,
+      "mrstft": 2.2645,
+      "f0_corr": 0.712,
+      "f0_med_err_hz": 33.64,
+      "real_voiced": 601,
+      "gen_voiced": 1230,
+      "band_diffs_db": {
+        "0-1k": 3.67,
+        "1-4k": 2.44,
+        "4-8k": -0.55,
+        "8-12k": -1.23
+      }
+    },
+    "C2_opt_then_f0gate": {
+      "mel100_l1": 2.4497,
+      "mrstft": 2.7892,
+      "f0_corr": 0.463,
+      "f0_med_err_hz": 5.95,
+      "real_voiced": 601,
+      "gen_voiced": 303,
+      "band_diffs_db": {
+        "0-1k": -13.6,
+        "1-4k": -11.85,
+        "4-8k": 1.73,
+        "8-12k": 2.4
+      }
+    },
+    "C3_f0gate_then_opt": {
+      "mel100_l1": 2.7956,
+      "mrstft": 3.0007,
+      "f0_corr": 0.98,
+      "f0_med_err_hz": 3.23,
+      "real_voiced": 601,
+      "gen_voiced": 262,
+      "band_diffs_db": {
+        "0-1k": -14.9,
+        "1-4k": -7.62,
+        "4-8k": 0.06,
+        "8-12k": 1.45
+      }
+    }
+  },
+  "elapsed_min": 14.7,
+  "timestamp": "00:09:53 (TR)"
+}
