@@ -104,16 +104,16 @@ jobs:
                   src = None
                   if nm in geo_mat:
                       src = geo_mat[nm]
-                  elif "f0" in low:
-                      src = geo_mat.get("f0")
-                  elif "pressure" in low:
-                      src = geo_mat.get("pressure")
-                  elif "lower" in low or "x_bottom" in low or "rest_displacement1" in low or "displacement1" in low:
-                      src = geo_mat.get("x_bottom")
-                  elif "upper" in low or "x_top" in low or "rest_displacement2" in low or "displacement2" in low:
-                      src = geo_mat.get("x_top")
-                  elif "chink" in low or "arytenoid" in low:
-                      src = geo_mat.get("chink_area")
+                  elif low == "f0" or "f0" in low:
+                      src = geo_mat.get("F0")
+                  elif low == "pr" or "pressure" in low:
+                      src = geo_mat.get("PR")
+                  elif low == "xb" or "lower" in low or "x_bottom" in low:
+                      src = geo_mat.get("XB")
+                  elif low == "xt" or "upper" in low or "x_top" in low:
+                      src = geo_mat.get("XT")
+                  elif low in ("ca", "aa", "eaa") or "chink" in low or "arytenoid" in low:
+                      src = geo_mat.get("CA")
                   elif "aspiration" in low:
                       src = geo_mat.get("aspiration_strength")
                   elif "flutter" in low:
@@ -164,12 +164,17 @@ jobs:
               mot_path = os.path.abspath(f"work_g/motor_{key}.txt")
               wav_raw = os.path.abspath(f"work_g/vtl_{key}.wav")
               with open(mot_path, "w", encoding="utf-8") as mf:
-                  mf.write(f"# Motor series for {gtype}\n#\n")
+                  mf.write("# Motor series generated for VocalTractLab\n# Glottis + Vocal tract control parameters\n# Step size: 110 samples (~2.5 ms at 44100 Hz)\n#\n")
                   mf.write(f"{gtype}\n")
                   mf.write(f"{len(g_mat)}\n")
                   for i in range(len(g_mat)):
                       mf.write(" ".join(f"{v:.5g}" for v in g_mat[i]) + "\n")
                       mf.write(" ".join(f"{v:.5g}" for v in t_mat[i]) + "\n")
+              spk_tree = ET.parse(opt_spk)
+              spk_root = spk_tree.getroot()
+              for gm in spk_root.findall(".//glottis_model"):
+                  gm.attrib["selected"] = "1" if gm.attrib.get("type") == gtype else "0"
+              spk_tree.write(vtl.DEFAULT_SPEAKER_PATH, encoding="utf-8", xml_declaration=True)
               cmd = f"import vocaltractlab_cython as vtl; vtl.motor_file_to_audio_file({json.dumps(mot_path)}, {json.dumps(wav_raw)})"
               subprocess.run([sys.executable, "-c", cmd], check=True, timeout=90)
               w = load_wav_24k(wav_raw)
