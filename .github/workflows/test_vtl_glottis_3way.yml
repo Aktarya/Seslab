@@ -52,7 +52,7 @@ jobs:
                           "name": p.attrib["name"],
                           "min": float(p.attrib["min"]),
                           "max": float(p.attrib["max"]),
-                          "default": float(p.attrib["default"]),
+                          "default": float(p.attrib.get("default", p.attrib.get("neutral", p.attrib.get("value", p.attrib["min"])))),
                       })
               glottis_specs[gtype] = params
               print(f"Glottis model: '{gtype}' -> {len(params)} params: {[x['name'] for x in params]}", flush=True)
