@@ -1,0 +1,81 @@
+{
+  "version": "Step 2d: Trust-Region + DAgger VTL Surrogate v2",
+  "dagger_clips_generated": 120,
+  "best_dagger_val_vtl_mel_l1": 0.3435,
+  "results": {
+    "E1_only_clean_f0": {
+      "mel100_l1": 1.5412,
+      "mrstft": 2.3663,
+      "f0_corr": 0.997,
+      "f0_med_err_hz": 1.53,
+      "real_voiced": 601,
+      "gen_voiced": 1144,
+      "band_diffs_db": {
+        "0-1k": 0.86,
+        "1-4k": 1.13,
+        "4-8k": -4.78,
+        "8-12k": -5.45
+      },
+      "param_jitter": 0.0865,
+      "warble_8_25hz_pct": 8.5,
+      "sudden_jumps": 44,
+      "peak_4_5s": 0.617
+    },
+    "E2_oldsurr_trustregion": {
+      "mel100_l1": 1.1166,
+      "mrstft": 2.0993,
+      "f0_corr": 0.997,
+      "f0_med_err_hz": 1.89,
+      "real_voiced": 601,
+      "gen_voiced": 1223,
+      "band_diffs_db": {
+        "0-1k": 0.77,
+        "1-4k": 1.08,
+        "4-8k": -3.07,
+        "8-12k": -3.22
+      },
+      "param_jitter": 0.1544,
+      "warble_8_25hz_pct": 9.4,
+      "sudden_jumps": 30,
+      "peak_4_5s": 0.813
+    },
+    "E3_dagger_trustregion": {
+      "mel100_l1": 1.0164,
+      "mrstft": 1.9937,
+      "f0_corr": 0.997,
+      "f0_med_err_hz": 1.74,
+      "real_voiced": 601,
+      "gen_voiced": 1230,
+      "band_diffs_db": {
+        "0-1k": 1.09,
+        "1-4k": 0.44,
+        "4-8k": -2.77,
+        "8-12k": -3.23
+      },
+      "param_jitter": 0.1645,
+      "warble_8_25hz_pct": 10.0,
+      "sudden_jumps": 31,
+      "peak_4_5s": 0.697
+    },
+    "E4_dagger_medium_smooth": {
+      "mel100_l1": 1.0168,
+      "mrstft": 1.9978,
+      "f0_corr": 0.996,
+      "f0_med_err_hz": 1.61,
+      "real_voiced": 601,
+      "gen_voiced": 1247,
+      "band_diffs_db": {
+        "0-1k": 1.05,
+        "1-4k": 0.71,
+        "4-8k": -2.11,
+        "8-12k": -2.56
+      },
+      "param_jitter": 0.1606,
+      "warble_8_25hz_pct": 8.6,
+      "sudden_jumps": 34,
+      "peak_4_5s": 0.643
+    }
+  },
+  "elapsed_min": 13.4,
+  "timestamp": "01:32:54 (TR)"
+}
