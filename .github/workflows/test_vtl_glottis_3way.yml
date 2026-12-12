@@ -1,0 +1,363 @@
+name: Test VTL 3 Glottis Models (Second-by-Second Analysis)
+
+on:
+  workflow_dispatch:
+
+jobs:
+  glottis_3way:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+      - name: Bagimliliklari kur
+        run: |
+          pip install -q vocaltractlab-cython numpy scipy soundfile librosa matplotlib torch --extra-index-url https://download.pytorch.org/whl/cpu
+      - name: 3 Glottis modelini ayni motor30 ile sentezle ve saniye saniye kiyasla
+        run: |
+          mkdir -p out_glottis
+          python3 - << 'PYEOF'
+          import json, os, shutil, subprocess, sys, tarfile, urllib.request, wave
+          import xml.etree.ElementTree as ET
+          import numpy as np
+          import librosa
+          from scipy.signal import resample_poly
+          import torch
+          import torch.nn.functional as F
+          import matplotlib
+          matplotlib.use("Agg")
+          import matplotlib.pyplot as plt
+          import vocaltractlab_cython as vtl
+
+          SR = 24000
+          HOP = 256
+
+          # 1) Pro speaker aktif et
+          opt_spk = os.path.abspath("results/antalia_opt.speaker")
+          shutil.copyfile(opt_spk, vtl.DEFAULT_SPEAKER_PATH)
+
+          # XML'den tum glottis modellerini ve parametre adlarini/varsayilanlarini oku
+          tree = ET.parse(opt_spk)
+          root = tree.getroot()
+          glottis_specs = {}
+          for gm in root.findall(".//glottis_model"):
+              gtype = gm.attrib.get("type", "")
+              cp = gm.find("control_params")
+              params = []
+              if cp is not None:
+                  for p in cp.findall("param"):
+                      params.append({
+                          "name": p.attrib["name"],
+                          "min": float(p.attrib["min"]),
+                          "max": float(p.attrib["max"]),
+                          "default": float(p.attrib["default"]),
+                      })
+              glottis_specs[gtype] = params
+              print(f"Glottis model: '{gtype}' -> {len(params)} params: {[x['name'] for x in params]}", flush=True)
+
+          # 2) clip_c4_1064.npz indir (dataset-5h chunk 4)
+          os.makedirs("work_g", exist_ok=True)
+          tar_url = "https://github.com/Aktarya/Seslab/releases/download/dataset-5h/seslab_5h_chunk_4.tar.gz"
+          tar_path = "work_g/chunk4.tar.gz"
+          urllib.request.urlretrieve(tar_url, tar_path)
+          clip_path = None
+          with tarfile.open(tar_path, "r:gz") as tf:
+              for m in tf.getmembers():
+                  if "1064" in m.name and m.name.endswith(".npz"):
+                      tf.extract(m, "work_g")
+                      clip_path = os.path.join("work_g", m.name)
+                      break
+          assert clip_path is not None, "clip_c4_1064.npz bulunamadi!"
+
+          d = np.load(clip_path)
+          real_wav = d["real_int16"].astype(np.float32) / 32768.0
+          vtl_orig_wav = d["vtl_int16"].astype(np.float32) / 32768.0
+          motor30 = d["motor30_f16"].astype(np.float32)  # [T_mel, 30] -> 0..18 tract, 19..29 geometric glottis
+          print(f"Loaded {os.path.basename(clip_path)}: real={len(real_wav)/SR:.2f}s, motor30={motor30.shape}", flush=True)
+
+          # Geometric glottis param sirasi (19..29)
+          geo_g_info = vtl.get_param_info("glottis")
+          t_info = vtl.get_param_info("tract")
+          geo_names = [p["name"] for p in geo_g_info]
+          print("Tract params (19):", [p["name"] for p in t_info])
+          print("Geo glottis params (11):", geo_names)
+
+          # 2.5 ms VTL ic orneklemesine (400.909 Hz) yukari ornekle
+          sr_vtl = float(vtl.get_constants()["sr_internal"])
+          dur_s = len(real_wav) / float(SR)
+          n_vtl = max(10, int(round(dur_s * sr_vtl)))
+          x_old = np.linspace(0.0, 1.0, len(motor30))
+          x_new = np.linspace(0.0, 1.0, n_vtl)
+          t_mat = np.stack([np.interp(x_new, x_old, motor30[:, i]) for i in range(19)], axis=1)
+          geo_mat = {geo_names[j]: np.interp(x_new, x_old, motor30[:, 19 + j]) for j in range(11)}
+
+          # Ortak fiziksel parametre eslestirmesi (Geometric -> Triangular / Two-mass)
+          def map_glottis_params(gtype, spec_list):
+              cols = []
+              mapped_info = []
+              for p in spec_list:
+                  nm = p["name"]
+                  lo, hi, df = p["min"], p["max"], p["default"]
+                  low = nm.lower()
+                  src = None
+                  if nm in geo_mat:
+                      src = geo_mat[nm]
+                  elif "f0" in low:
+                      src = geo_mat.get("f0")
+                  elif "pressure" in low:
+                      src = geo_mat.get("pressure")
+                  elif "lower" in low or "x_bottom" in low or "rest_displacement1" in low or "displacement1" in low:
+                      src = geo_mat.get("x_bottom")
+                  elif "upper" in low or "x_top" in low or "rest_displacement2" in low or "displacement2" in low:
+                      src = geo_mat.get("x_top")
+                  elif "chink" in low or "arytenoid" in low:
+                      src = geo_mat.get("chink_area")
+                  elif "aspiration" in low:
+                      src = geo_mat.get("aspiration_strength")
+                  elif "flutter" in low:
+                      src = geo_mat.get("flutter")
+                  elif "lag" in low:
+                      src = geo_mat.get("lag")
+
+                  if src is not None:
+                      vals = np.clip(src, lo, hi)
+                      mapped_info.append(f"{nm}<-mapped")
+                  else:
+                      vals = np.full(n_vtl, df, dtype=np.float32)
+                      mapped_info.append(f"{nm}<-default({df})")
+                  cols.append(vals)
+              print(f"  Mapping for '{gtype}': {', '.join(mapped_info)}", flush=True)
+              return np.stack(cols, axis=1)
+
+          def write_wav_24k(path, arr):
+              w = np.clip(arr, -0.99, 0.99)
+              pcm = (w * 32767.0).astype(np.int16)
+              with wave.open(path, "wb") as wf:
+                  wf.setnchannels(1)
+                  wf.setsampwidth(2)
+                  wf.setframerate(SR)
+                  wf.writeframes(pcm.tobytes())
+
+          def load_wav_24k(path):
+              with wave.open(path, "rb") as wf:
+                  sr_w = wf.getframerate()
+                  raw = wf.readframes(wf.getnframes())
+              arr = np.frombuffer(raw, dtype=np.int16).astype(np.float32) / 32768.0
+              if sr_w == 44100:
+                  arr = resample_poly(arr, 80, 147).astype(np.float32)
+              elif sr_w == 48000:
+                  arr = resample_poly(arr, 1, 2).astype(np.float32)
+              return arr
+
+          # 3) 3 glottis modelini ayri subprocess'lerde sentezle
+          models_to_test = [
+              ("geometric", "Geometric glottis"),
+              ("triangular", "Triangular glottis"),
+              ("twomass", "Two-mass model"),
+          ]
+          wavs = {}
+          for key, gtype in models_to_test:
+              assert gtype in glottis_specs, f"Speaker dosyasinda {gtype} yok! Mevcut: {list(glottis_specs.keys())}"
+              g_mat = map_glottis_params(gtype, glottis_specs[gtype])
+              mot_path = os.path.abspath(f"work_g/motor_{key}.txt")
+              wav_raw = os.path.abspath(f"work_g/vtl_{key}.wav")
+              with open(mot_path, "w", encoding="utf-8") as mf:
+                  mf.write(f"# Motor series for {gtype}\n#\n")
+                  mf.write(f"{gtype}\n")
+                  mf.write(f"{len(g_mat)}\n")
+                  for i in range(len(g_mat)):
+                      mf.write(" ".join(f"{v:.5g}" for v in g_mat[i]) + "\n")
+                      mf.write(" ".join(f"{v:.5g}" for v in t_mat[i]) + "\n")
+              cmd = f"import vocaltractlab_cython as vtl; vtl.motor_file_to_audio_file({json.dumps(mot_path)}, {json.dumps(wav_raw)})"
+              subprocess.run([sys.executable, "-c", cmd], check=True, timeout=90)
+              w = load_wav_24k(wav_raw)
+              w = w / (np.max(np.abs(w)) + 1e-6) * 0.95
+              wavs[key] = w
+              print(f"Synthesized {key}: {len(w)/SR:.2f}s, rms={np.sqrt(np.mean(w**2)):.4f}", flush=True)
+
+          # Ortak uzunluga hizala
+          L = min([len(real_wav)] + [len(w) for w in wavs.values()])
+          real_wav = real_wav[:L]
+          for k in wavs:
+              wavs[k] = wavs[k][:L]
+
+          write_wav_24k("out_glottis/glottis_orijinal.wav", real_wav)
+          write_wav_24k("out_glottis/glottis_geometric.wav", wavs["geometric"])
+          write_wav_24k("out_glottis/glottis_triangular.wav", wavs["triangular"])
+          write_wav_24k("out_glottis/glottis_twomass.wav", wavs["twomass"])
+
+          # 4) Akustik metrik fonksiyonlari (100-band Mel, MR-STFT, F0, bant farklari)
+          mel_basis = librosa.filters.mel(sr=SR, n_fft=1024, n_mels=100, fmin=0, fmax=12000)
+          def compute_mel(w):
+              S = np.abs(librosa.stft(w, n_fft=1024, hop_length=HOP, win_length=1024, center=True))
+              M = np.matmul(mel_basis, S)
+              return np.log(np.clip(M, 1e-5, None))
+
+          def compute_mrstft(w1, w2):
+              t1 = torch.from_numpy(w1).unsqueeze(0)
+              t2 = torch.from_numpy(w2).unsqueeze(0)
+              tot = 0.0
+              for n in (512, 1024, 2048):
+                  win = torch.hann_window(n)
+                  s1 = torch.stft(t1, n, n//4, n, win, return_complex=True).abs()
+                  s2 = torch.stft(t2, n, n//4, n, win, return_complex=True).abs()
+                  sc = torch.norm(s2 - s1, p="fro") / (torch.norm(s2, p="fro") + 1e-6)
+                  lm = F.l1_loss(torch.log(s1 + 1e-5), torch.log(s2 + 1e-5))
+                  tot += float((sc + lm).item())
+              return tot / 3.0
+
+          def f0_stats(w_ref, w_gen):
+              f_r, v_r, _ = librosa.pyin(w_ref, fmin=55, fmax=450, sr=SR, hop_length=HOP)
+              f_g, v_g, _ = librosa.pyin(w_gen, fmin=55, fmax=450, sr=SR, hop_length=HOP)
+              m = min(len(f_r), len(f_g))
+              f_r, v_r, f_g, v_g = f_r[:m], v_r[:m], f_g[:m], v_g[:m]
+              both = v_r & v_g & np.isfinite(f_r) & np.isfinite(f_g)
+              corr = float(np.corrcoef(f_r[both], f_g[both])[0, 1]) if both.sum() > 5 else 0.0
+              med_err = float(np.median(np.abs(f_r[both] - f_g[both]))) if both.sum() > 5 else 999.0
+              return round(corr, 3), round(med_err, 2), int(v_r.sum()), int(v_g.sum()), v_r
+
+          def band_diffs(w_ref, w_gen):
+              sr_mag = np.abs(librosa.stft(w_ref, n_fft=1024, hop_length=HOP)) + 1e-7
+              sg_mag = np.abs(librosa.stft(w_gen, n_fft=1024, hop_length=HOP)) + 1e-7
+              freqs = librosa.fft_frequencies(sr=SR, n_fft=1024)
+              out = {}
+              for lbl, lo, hi in [("0-1k", 0, 1000), ("1-4k", 1000, 4000), ("4-8k", 4000, 8000), ("8-12k", 8000, 12000)]:
+                  mask = (freqs >= lo) & (freqs < hi)
+                  db_r = 20.0 * np.log10(sr_mag[mask].mean())
+                  db_g = 20.0 * np.log10(sg_mag[mask].mean())
+                  out[lbl] = round(float(db_g - db_r), 2)
+              return out
+
+          mels = {"real": compute_mel(real_wav)}
+          for k in wavs:
+              mels[k] = compute_mel(wavs[k])
+
+          overall = {}
+          v_r_frames = None
+          for k in ["geometric", "triangular", "twomass"]:
+              mel_l1 = float(np.mean(np.abs(mels[k] - mels["real"])))
+              stft_l = compute_mrstft(wavs[k], real_wav)
+              f0_c, f0_e, rv, gv, v_r_frames = f0_stats(real_wav, wavs[k])
+              b_diff = band_diffs(real_wav, wavs[k])
+              rms = float(np.sqrt(np.mean(wavs[k] ** 2)))
+              overall[k] = {
+                  "mel100_l1": round(mel_l1, 4),
+                  "mrstft": round(stft_l, 4),
+                  "f0_corr": f0_c,
+                  "f0_med_err_hz": f0_e,
+                  "real_voiced": rv,
+                  "gen_voiced": gv,
+                  "rms": round(rms, 4),
+                  "band_diffs_db": b_diff,
+              }
+
+          # Birbirleriyle kiyaslama matrisi (Mel100 L1 & MR-STFT)
+          pairwise = {}
+          keys = ["geometric", "triangular", "twomass"]
+          for i in range(len(keys)):
+              for j in range(i + 1, len(keys)):
+                  a, b = keys[i], keys[j]
+                  pairwise[f"{a}_vs_{b}"] = {
+                      "mel100_l1": round(float(np.mean(np.abs(mels[a] - mels[b]))), 4),
+                      "mrstft": round(compute_mrstft(wavs[a], wavs[b]), 4),
+                  }
+
+          # 5) Saniye saniye analiz!
+          n_sec = int(L // SR)
+          sec_rows = []
+          win_counts_mel = {k: 0 for k in keys}
+          win_counts_stft = {k: 0 for k in keys}
+
+          for s in range(n_sec):
+              a_i, b_i = s * SR, (s + 1) * SR
+              rw_s = real_wav[a_i:b_i]
+              mr_s = compute_mel(rw_s)
+              # Bu saniyedeki konusma karakteri
+              rms_s = float(np.sqrt(np.mean(rw_s ** 2)))
+              fr_a, fr_b = int(s * SR / HOP), min(len(v_r_frames), int((s + 1) * SR / HOP))
+              voiced_pct = float(np.mean(v_r_frames[fr_a:fr_b]) * 100.0) if fr_b > fr_a else 0.0
+              S_s = np.abs(librosa.stft(rw_s, n_fft=1024, hop_length=HOP))
+              freqs = librosa.fft_frequencies(sr=SR, n_fft=1024)
+              hf_ratio = float(S_s[freqs >= 4000].mean() / (S_s[freqs < 4000].mean() + 1e-6))
+
+              if rms_s < 0.02:
+                  speech_type = "sessiz/duraklama"
+              elif voiced_pct >= 65.0:
+                  speech_type = "unlu/sesli yogun"
+              elif hf_ratio > 0.25 and voiced_pct < 45.0:
+                  speech_type = "surtunmeli/unsuz"
+              else:
+                  speech_type = "karma gecis"
+
+              m_scores, s_scores = {}, {}
+              for k in keys:
+                  wk_s = wavs[k][a_i:b_i]
+                  mk_s = compute_mel(wk_s)
+                  tm = min(mk_s.shape[1], mr_s.shape[1])
+                  m_scores[k] = round(float(np.mean(np.abs(mk_s[:, :tm] - mr_s[:, :tm]))), 4)
+                  s_scores[k] = round(compute_mrstft(wk_s, rw_s), 4)
+
+              w_mel = min(m_scores, key=m_scores.get)
+              w_stft = min(s_scores, key=s_scores.get)
+              win_counts_mel[w_mel] += 1
+              win_counts_stft[w_stft] += 1
+
+              sec_rows.append({
+                  "sec": f"{s}-{s+1}s",
+                  "speech_type": speech_type,
+                  "voiced_pct": round(voiced_pct, 1),
+                  "rms": round(rms_s, 4),
+                  "mel": m_scores,
+                  "stft": s_scores,
+                  "winner_mel": w_mel,
+                  "winner_stft": w_stft,
+              })
+
+          # 6) Saniye saniye grafik
+          xs = np.arange(n_sec) + 0.5
+          fig, axes = plt.subplots(2, 1, figsize=(12, 6.8), sharex=True)
+          colors = {"geometric": "#2563eb", "triangular": "#16a34a", "twomass": "#ea580c"}
+          labels = {"geometric": "Geometric glottis", "triangular": "Triangular glottis", "twomass": "Two-mass model"}
+
+          for k in keys:
+              axes[0].plot(xs, [r["mel"][k] for r in sec_rows], marker="o", lw=2, color=colors[k], label=f"{labels[k]} (ort: {overall[k]['mel100_l1']:.3f})")
+              axes[1].plot(xs, [r["stft"][k] for r in sec_rows], marker="o", lw=2, color=colors[k], label=f"{labels[k]} (ort: {overall[k]['mrstft']:.3f})")
+
+          axes[0].set_title("Saniye Saniye Mel100 L1 Hatasi (Dusuk = Aslina Daha Yakin)")
+          axes[0].set_ylabel("Mel100 L1")
+          axes[0].legend(loc="upper right")
+          axes[0].grid(alpha=0.3)
+
+          axes[1].set_title("Saniye Saniye MR-STFT Hatasi (Dusuk = Aslina Daha Yakin)")
+          axes[1].set_ylabel("MR-STFT")
+          axes[1].set_xlabel("Zaman (Saniye)")
+          axes[1].set_xticks(range(n_sec + 1))
+          axes[1].legend(loc="upper right")
+          axes[1].grid(alpha=0.3)
+
+          plt.tight_layout()
+          plt.savefig("out_glottis/glottis_saniye_analiz.png", dpi=140)
+          plt.close(fig)
+
+          report = {
+              "clip": os.path.basename(clip_path),
+              "duration_sec": round(L / float(SR), 2),
+              "real_rms": round(float(np.sqrt(np.mean(real_wav ** 2))), 4),
+              "overall_vs_real": overall,
+              "pairwise": pairwise,
+              "win_counts_mel": win_counts_mel,
+              "win_counts_stft": win_counts_stft,
+              "second_by_second": sec_rows,
+          }
+          with open("out_glottis/glottis_3way_report.json", "w", encoding="utf-8") as f:
+              json.dump(report, f, ensure_ascii=False, indent=2)
+          print("\n=== OZET RAPOR ===")
+          print(json.dumps(report, ensure_ascii=False, indent=2))
+          PYEOF
+      - name: Sonuclari Artifact olarak yukle
+        uses: actions/upload-artifact@v4
+        with:
+          name: glottis-3way-results
+          path: out_glottis/*
