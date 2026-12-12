@@ -17,6 +17,7 @@ import os
 import shutil
 import sys
 import time
+import tarfile
 import urllib.request
 import zipfile
 
@@ -70,6 +71,12 @@ def download_clip_c4_1064(repo: str, tag: str, data_dir: str) -> str:
                     if "1064" in member and member.endswith(".npz"):
                         zf.extract(member, data_dir)
                         return os.path.join(data_dir, member)
+        elif zp.endswith((".tar.gz", ".tgz", ".tar")):
+            with tarfile.open(zp, "r:*") as tf:
+                for member in tf.getmembers():
+                    if "1064" in member.name and member.name.endswith(".npz"):
+                        tf.extract(member, data_dir)
+                        return os.path.join(data_dir, member.name)
     raise RuntimeError("clip_c4_1064.npz bulunamadi!")
 
 
