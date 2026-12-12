@@ -1,0 +1,177 @@
+name: Adim 3b - BigVGAN v2 Ince Ayar (Flow v2 Mel -> Drive)
+
+permissions:
+  contents: write
+
+on:
+  workflow_dispatch:
+    inputs:
+      max_steps:
+        description: 'Maksimum adim sayisi'
+        required: false
+        default: '20000'
+      max_minutes:
+        description: 'Kaggle GPU zaman tavani (dk)'
+        required: false
+        default: '100'
+
+jobs:
+  finetune-bigvgan-v2:
+    runs-on: ubuntu-latest
+    timeout-minutes: 180
+    steps:
+      - name: Depoyu cek
+        uses: actions/checkout@v4
+
+      - name: Kaggle CLI kur
+        run: pip install -q kaggle
+
+      - name: Kaggle 2x T4 uzerinde BigVGAN v2 Ince Ayari Calistir ve Drive'a Yukle
+        env:
+          KAGGLE_USERNAME: ${{ secrets.KAGGLE_USERNAME }}
+          KAGGLE_API_TOKEN: ${{ secrets.KAGGLE_API_TOKEN }}
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GITHUB_REPOSITORY: ${{ github.repository }}
+          GDRIVE_CLIENT_ID: ${{ secrets.GDRIVE_CLIENT_ID }}
+          GDRIVE_CLIENT_SECRET: ${{ secrets.GDRIVE_CLIENT_SECRET }}
+          GDRIVE_REFRESH_TOKEN: ${{ secrets.GDRIVE_REFRESH_TOKEN }}
+          MAX_STEPS: ${{ github.event.inputs.max_steps || '20000' }}
+          MAX_MINUTES: ${{ github.event.inputs.max_minutes || '100' }}
+        run: |
+          mkdir -p ~/.kaggle kaggle_job out_bundle results
+          printf '%s' "$KAGGLE_API_TOKEN" > ~/.kaggle/access_token
+          chmod 600 ~/.kaggle/access_token
+
+          python3 - << 'PYEOF'
+          import os, sys, json, time, shutil, random, textwrap, datetime, subprocess
+
+          k_user = os.environ["KAGGLE_USERNAME"].strip()
+          repo = os.environ["GITHUB_REPOSITORY"]
+          max_steps = int(os.environ.get("MAX_STEPS", "20000"))
+          max_minutes = float(os.environ.get("MAX_MINUTES", "100"))
+
+          slug = f"seslab-bigvgan-ft-{random.randint(100000, 999999)}"
+          os.makedirs("kaggle_job", exist_ok=True)
+
+          kernel_code = textwrap.dedent(f"""
+          import os, sys, subprocess
+
+          def run(cmd):
+              print(">>>", cmd, flush=True)
+              subprocess.run(cmd, shell=True, check=True)
+
+          os.chdir("/kaggle/working")
+          run("git clone --depth 1 https://github.com/{repo}.git Seslab")
+          run("git clone --depth 1 https://github.com/NVIDIA/BigVGAN.git BigVGAN")
+          run("pip install -q einops librosa huggingface_hub safetensors")
+
+          cmd = (
+              "python3 -u Seslab/scripts/finetune_bigvgan_flow_v2.py "
+              "--repo {repo} "
+              "--dataset-tag dataset-5h "
+              "--flow-tag flow-bigvgan-v2 "
+              "--bigvgan-dir /kaggle/working/BigVGAN "
+              "--data-dir /kaggle/working/data "
+              "--out-dir /kaggle/working/out_bv_ft "
+              "--max-steps {max_steps} "
+              "--max-minutes {max_minutes}"
+          )
+          run(cmd)
+          """).strip() + "\n"
+
+          with open("kaggle_job/run_bv_ft.py", "w", encoding="utf-8") as f:
+              f.write(kernel_code)
+
+          meta = {
+              "id": f"{k_user}/{slug}",
+              "title": f"Seslab BigVGAN FT {slug[-6:]}",
+              "code_file": "run_bv_ft.py",
+              "language": "python",
+              "kernel_type": "script",
+              "is_private": True,
+              "enable_gpu": True,
+              "enable_tpu": False,
+              "enable_internet": True,
+              "dataset_sources": [],
+              "competition_sources": [],
+              "kernel_sources": [],
+              "model_sources": [],
+              "machine_shape": "Gpu",
+          }
+          with open("kaggle_job/kernel-metadata.json", "w", encoding="utf-8") as f:
+              json.dump(meta, f, indent=2)
+
+          print(f"Kaggle 2x T4 baslatiliyor: {k_user}/{slug}", flush=True)
+          subprocess.run(["kaggle", "kernels", "push", "-p", "kaggle_job"], check=True)
+
+          t0 = time.time()
+          status_txt = ""
+          while True:
+              time.sleep(30)
+              res = subprocess.run(["kaggle", "kernels", "status", f"{k_user}/{slug}"], capture_output=True, text=True)
+              status_txt = (res.stdout + " " + res.stderr).strip()
+              el_m = (time.time() - t0) / 60.0
+              print(f"[{el_m:.1f} dk] {status_txt}", flush=True)
+              low = status_txt.lower()
+              if "complete" in low:
+                  break
+              if "error" in low or "cancel" in low:
+                  subprocess.run(["kaggle", "kernels", "output", f"{k_user}/{slug}", "-p", "out_bundle"], check=False)
+                  raise RuntimeError(f"Kaggle kernel basarisiz: {status_txt}")
+              if el_m > 150:
+                  raise RuntimeError("Kaggle kernel 150 dk zaman asimina ugradi!")
+
+          subprocess.run(["kaggle", "kernels", "output", f"{k_user}/{slug}", "-p", "out_bundle"], check=True)
+
+          # Ciktilarin yerini bul
+          src_dir = None
+          for root, _, files in os.walk("out_bundle"):
+              if "bigvgan_ft_summary.json" in files:
+                  src_dir = root
+                  break
+          if not src_dir:
+              raise RuntimeError("bigvgan_ft_summary.json bulunamadi!")
+
+          # 1) Model + ses + grafigi Google Drive'a yukle
+          sys.path.insert(0, "scripts")
+          from gdrive_sync import GDriveClient
+          gd = GDriveClient()
+
+          ckpt_p = os.path.join(src_dir, "bigvgan_v2_ft_gen.pt")
+          if os.path.isfile(ckpt_p):
+              res_up = gd.upload_file(ckpt_p, "Projeler/Seslab/models/bigvgan-v2-ft")
+              print(f"Drive MODEL yuklendi: {res_up.get('name')} ({int(res_up.get('size',0))/(1024*1024):.1f} MB)", flush=True)
+
+          for fn in ["val_orijinal.wav", "val_zeroshot_cfg10.wav", "val_ft_bigvgan_cfg10.wav", "val_ft_bigvgan_cfg125.wav", "bigvgan_ft_grafik.png", "bigvgan_ft_summary.json"]:
+              fp = os.path.join(src_dir, fn)
+              if os.path.isfile(fp):
+                  gd.upload_file(fp, "Projeler/Seslab/audio/bigvgan-v2-ft")
+                  shutil.copy2(fp, os.path.join("results", fn))
+                  print(f"Drive AUDIO/SONUC yuklendi: {fn}", flush=True)
+
+          # 2) Ozet JSON'u repoya kaydet
+          with open(os.path.join(src_dir, "bigvgan_ft_summary.json"), "r", encoding="utf-8") as f:
+              summary = json.load(f)
+          with open("results/step3_bigvgan_ft_summary.json", "w", encoding="utf-8") as f:
+              json.dump(summary, f, ensure_ascii=False, indent=2)
+          PYEOF
+
+      - name: Ses ve grafik paketini Artifact olarak yukle
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: bigvgan-v2-ft-results
+          path: |
+            results/val_*.wav
+            results/bigvgan_ft_grafik.png
+            results/bigvgan_ft_summary.json
+          if-no-files-found: ignore
+
+      - name: Ozeti repoya kaydet
+        if: success()
+        run: |
+          git config user.name "Seslab Bot"
+          git config user.email "bot@seslab.local"
+          git add results/step3_bigvgan_ft_summary.json
+          git diff --cached --quiet || git commit -m "Update BigVGAN v2 fine-tune summary"
+          git push
