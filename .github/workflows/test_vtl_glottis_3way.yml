@@ -164,7 +164,7 @@ jobs:
               mot_path = os.path.abspath(f"work_g/motor_{key}.txt")
               wav_raw = os.path.abspath(f"work_g/vtl_{key}.wav")
               with open(mot_path, "w", encoding="utf-8") as mf:
-                  mf.write("# Motor series generated for VocalTractLab\n# Glottis + Vocal tract control parameters\n# Step size: 110 samples (~2.5 ms at 44100 Hz)\n#\n")
+                  mf.write("# Motor series generated for VocalTractLab\n# Glottis + Vocal tract control parameters\n# Step size: 110 samples (~2.5 ms at 44100 Hz)\n# Line 1: glottis params\n# Line 2: 19 tract params\n#\n")
                   mf.write(f"{gtype}\n")
                   mf.write(f"{len(g_mat)}\n")
                   for i in range(len(g_mat)):
