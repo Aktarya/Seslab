@@ -76,12 +76,18 @@ jobs:
           colab --auth=adc usage || true
 
           cat << PYEOF > /tmp/run_surr_colab.py
-          import os, subprocess, time
+          import os, subprocess, sys, time
 
           t0 = time.time()
           def run(cmd):
               print(">>>", cmd, flush=True)
-              subprocess.run(cmd, shell=True, check=True)
+              p = subprocess.Popen(cmd, shell=True, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, bufsize=1)
+              for line in p.stdout:
+                  sys.stdout.write(line)
+                  sys.stdout.flush()
+              rc = p.wait()
+              if rc != 0:
+                  raise RuntimeError(f"Komut hata koduyla cikti ({rc}): {cmd}")
 
           os.chdir("/content")
           run("rm -rf /content/Seslab /content/out_surr /content/out_surr.tar.gz")
@@ -105,7 +111,7 @@ jobs:
           PYEOF
 
           echo "=== EGITIM VE OPTIMIZASYON BASLIYOR ==="
-          colab --auth=adc exec -s "$SESSION" -f /tmp/run_surr_colab.py
+          colab --auth=adc exec -s "$SESSION" --timeout 3600 -f /tmp/run_surr_colab.py
 
           echo "=== SONUCLAR INDIRILIYOR ==="
           colab --auth=adc download -s "$SESSION" /content/out_surr.tar.gz ./out_bundle/out_surr.tar.gz
