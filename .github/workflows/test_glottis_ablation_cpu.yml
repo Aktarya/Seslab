@@ -1,0 +1,65 @@
+name: Adim 2e-diag - Ucretsiz CPU Girtlak Teshisi (H1-H3)
+
+permissions:
+  contents: write
+
+on:
+  workflow_dispatch:
+
+jobs:
+  glottis-ablation-cpu:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+
+      - name: Bagimliliklari kur ve Drive'dan eval_inputs.npz indir
+        env:
+          GDRIVE_CLIENT_ID: ${{ secrets.GDRIVE_CLIENT_ID }}
+          GDRIVE_CLIENT_SECRET: ${{ secrets.GDRIVE_CLIENT_SECRET }}
+          GDRIVE_REFRESH_TOKEN: ${{ secrets.GDRIVE_REFRESH_TOKEN }}
+        run: |
+          pip install -q --index-url https://download.pytorch.org/whl/cpu torch
+          pip install -q vocaltractlab-cython librosa scipy soundfile pyworld matplotlib
+          mkdir -p results /tmp/eval_data
+          python3 - << 'PYEOF'
+          import sys
+          sys.path.insert(0, "scripts")
+          from gdrive_sync import GDriveClient
+          gd = GDriveClient()
+          gd.download_file("Projeler/Seslab/models/turkish-tensortract-v1", "eval_inputs.npz", "/tmp/eval_data/eval_inputs.npz")
+          PYEOF
+
+      - name: Gercek VTL 2.4.2 ile H1, H2, H3 sentezle ve olc (0 Kredi)
+        env:
+          GDRIVE_CLIENT_ID: ${{ secrets.GDRIVE_CLIENT_ID }}
+          GDRIVE_CLIENT_SECRET: ${{ secrets.GDRIVE_CLIENT_SECRET }}
+          GDRIVE_REFRESH_TOKEN: ${{ secrets.GDRIVE_REFRESH_TOKEN }}
+        run: |
+          python3 -u scripts/test_glottis_ablation_cpu.py \
+            --eval-npz /tmp/eval_data/eval_inputs.npz \
+            --speaker results/antalia_opt.speaker \
+            --out-dir results
+
+          python3 - << 'PYEOF'
+          import os, sys
+          sys.path.insert(0, "scripts")
+          from gdrive_sync import GDriveClient
+          gd = GDriveClient()
+          for fn in sorted(os.listdir("results")):
+              if fn.startswith("vtl_H") or fn == "glottis_ablation_summary.json":
+                  gd.upload_file(os.path.join("results", fn), "Projeler/Seslab/audio/glottis-ablation-cpu")
+          PYEOF
+
+      - name: H1-H3 ses ve ozet paketini Artifact olarak yukle
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: glottis-ablation-results
+          path: |
+            results/vtl_H*.wav
+            results/glottis_ablation_summary.json
+          if-no-files-found: ignore
