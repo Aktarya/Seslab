@@ -182,14 +182,14 @@ class WhisperSurrogateDataset(Dataset):
 
 
 class WhisperInverseDataset(Dataset):
-    def __init__(self, items, m_mean, m_std, seg_frames=256):
+    def __init__(self, items, m_mean, m_std, seg_frames=160):
         self.items = items
         self.m_mean = m_mean
         self.m_std = m_std
         self.seg_frames = seg_frames
 
     def __len__(self):
-        return len(self.items) * 4
+        return len(self.items) * 2
 
     def __getitem__(self, idx):
         _, rmel, _, m30, f0, vprob, rms = self.items[idx % len(self.items)]
@@ -444,8 +444,8 @@ def main():
     parser.add_argument("--data-dir", default="/content/data")
     parser.add_argument("--out-dir", default="/content/out_v2")
     parser.add_argument("--baseline-dir", default="/content/baseline_wavs")
-    parser.add_argument("--surr-epochs", type=int, default=200)
-    parser.add_argument("--inv-epochs", type=int, default=220)
+    parser.add_argument("--surr-epochs", type=int, default=140)
+    parser.add_argument("--inv-epochs", type=int, default=140)
     parser.add_argument("--train-only", action="store_true")
     parser.add_argument("--eval-only", action="store_true")
     args = parser.parse_args()
@@ -571,13 +571,13 @@ def main():
     for p in w_enc.parameters():
         p.requires_grad_(False)
 
-    ds_i = WhisperInverseDataset(train_items, m_mean, m_std, seg_frames=256)
-    dl_i = DataLoader(ds_i, batch_size=32, shuffle=True, drop_last=True, num_workers=0)
+    ds_i = WhisperInverseDataset(train_items, m_mean, m_std, seg_frames=160)
+    dl_i = DataLoader(ds_i, batch_size=48, shuffle=True, drop_last=True, num_workers=0)
 
     inv_net = TurkishTensorTractNet(in_dim=83, out_dim=30, dim=384, n_layers=8, smooth_sigma=1.2).to(device)
     inv_ema = copy.deepcopy(inv_net).eval()
     n_params = sum(p.numel() for p in inv_net.parameters()) / 1e6
-    print(f"TurkishTensorTractNet v2: {n_params:.2f}M param | seg=256 (2.56s) | Whisper-small encoder donduruldu", flush=True)
+    print(f"TurkishTensorTractNet v2: {n_params:.2f}M param | seg=160 (1.60s) | Whisper-small encoder donduruldu", flush=True)
 
     opt_i = torch.optim.AdamW(inv_net.parameters(), lr=4e-4, betas=(0.9, 0.99), weight_decay=1e-4)
     sched_i = torch.optim.lr_scheduler.CosineAnnealingLR(opt_i, T_max=args.inv_epochs, eta_min=2e-5)
