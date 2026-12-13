@@ -1,0 +1,150 @@
+{
+  "n_clips": 602,
+  "elapsed_sec": 1256.6,
+  "vuv_audit_vs_pyworld_wav": {
+    "real_mel80": {
+      "frame_acc_pct": 92.44,
+      "precision_pct": 92.13,
+      "recall_pct": 94.34,
+      "f1_pct": 93.22,
+      "false_voiced_rate_pct": 9.89,
+      "false_unvoiced_rate_pct": 5.66,
+      "wav_voiced_frames": 494736,
+      "mel_voiced_frames": 506589,
+      "voiced_ratio_pct": 102.4,
+      "per_clip_voiced_mae_pct": 3.16,
+      "per_clip_voiced_median_err_pct": 2.38
+    },
+    "vtl_mel80": {
+      "frame_acc_pct": 99.02,
+      "precision_pct": 99.43,
+      "recall_pct": 99.56,
+      "f1_pct": 99.49,
+      "false_voiced_rate_pct": 18.99,
+      "false_unvoiced_rate_pct": 0.44,
+      "wav_voiced_frames": 871298,
+      "mel_voiced_frames": 872467,
+      "voiced_ratio_pct": 100.13,
+      "per_clip_voiced_mae_pct": 0.37,
+      "per_clip_voiced_median_err_pct": 0.27
+    },
+    "real_mel100_to_80": {
+      "frame_acc_pct": 88.84,
+      "precision_pct": 91.92,
+      "recall_pct": 87.43,
+      "f1_pct": 89.62,
+      "false_voiced_rate_pct": 9.44,
+      "false_unvoiced_rate_pct": 12.57,
+      "wav_voiced_frames": 494736,
+      "mel_voiced_frames": 470600,
+      "voiced_ratio_pct": 95.12,
+      "per_clip_voiced_mae_pct": 6.09,
+      "per_clip_voiced_median_err_pct": 4.49
+    },
+    "vtl_mel100_to_80": {
+      "frame_acc_pct": 98.88,
+      "precision_pct": 99.13,
+      "recall_pct": 99.72,
+      "f1_pct": 99.43,
+      "false_voiced_rate_pct": 28.91,
+      "false_unvoiced_rate_pct": 0.28,
+      "wav_voiced_frames": 871298,
+      "mel_voiced_frames": 876491,
+      "voiced_ratio_pct": 100.6,
+      "per_clip_voiced_mae_pct": 0.66,
+      "per_clip_voiced_median_err_pct": 0.48
+    }
+  },
+  "whisper_audit_vs_wav_transcript": {
+    "our_whisper_mel80": {
+      "corpus_cer_pct": 1.147,
+      "corpus_wer_pct": 2.566,
+      "mean_clip_cer_pct": 4.162,
+      "median_clip_cer_pct": 0.0,
+      "p95_clip_cer_pct": 1.304,
+      "exact_match_clips_pct": 90.03,
+      "clips_cer_le_2pct": 96.68,
+      "total_chars": 116048,
+      "total_words": 17223,
+      "worst_5": [
+        {
+          "cer_pct": 1718.18,
+          "clip": "clip_c2_0622.npz",
+          "wav_txt": " Sen? Yok. Sen?",
+          "mel_txt": " Bardak tabak da lazım olur. Onları kim getirsin? Gönüllü var mı? Sen mi? Sağol yazdım. Kapanışa geliyorum ama önce son dura atalım. Herkes birer cümleyle söylesin. Eklemek istediği bir şey var mı? Sen? Yok. Sen?"
+        },
+        {
+          "cer_pct": 236.36,
+          "clip": "clip_c2_0767.npz",
+          "wav_txt": " Öncelikle ekipman rezervasyonunu ekleyin. Hayatı çok iyi.",
+          "mel_txt": " Öyleyse ekipman rezervasyonunu şimdiden eklemenizi öneririm. Kayak paketini eklediğiniz harika bir karar. Havalimanında stres yaşamazsınız. Şimdi yolcu bilgilerini doğrulayalım."
+        },
+        {
+          "cer_pct": 131.06,
+          "clip": "clip_c2_0807.npz",
+          "wav_txt": " Ön onay genellikle 24 saat içinde çıkıyor. Başvuru kaydı oluşturmamı ister misiniz? Başvuruyu oluşturdum. Referans numaranız PB-2074-K6",
+          "mel_txt": " Ön onay genellikle 24 saat içinde çıkıyor. Başvuru kaydı oluşturmamı ister misiniz? Başvuruyu oluşturdum. Referans numaranız PB-2074-K-6-5-6-6-6-6-6-6-6-6-6-6-6-6-6-6-6-6-6-6-6-6-6-6-6-6-6-6-6-6-6-6-6-6-6-6-6-6-6-6-6-6-6-6-6-6-6-6-6-6-6-6-6-6-6-6-6-6-6-6-6-6-6-6-6-6-6-6-6-6-6-6-6-6-6-6-6-6-6-6-6-6-6-6-6-6-6"
+        },
+        {
+          "cer_pct": 97.02,
+          "clip": "clip_c1_0161.npz",
+          "wav_txt": " Doğru mu efendim? Sipariş kodunuzu harf harf söylüyorum. S-P-T-T-R-46-0-T-R-M Not alabildiniz mi? Randevunuz perşembe günü saat 14.00'de olarak görünüyor. Onaylıyor musunuz?",
+          "mel_txt": " Doğru mu efendim? Sipariş kodunuzu harf harf söylüyorum. S-P-T-T-R-E-K-R-K-R-K-R-K-R-K-R-K-R-K-R-K-R-K-R-K-R-K-R-K-R-K-R-K-R-K-R-K-R-K-R-K-R-K-R-K-R-K-R-K-R-K-R-K-R-K-R-K-R-K-R-K-R-K-R-K-R-K-R-K-R-K-R-K-R-K-R-K-R-K-R-K-R-K-R-K-R-K-R-K-R-K-R-K-R-K-R-K-R-K-R"
+        },
+        {
+          "cer_pct": 83.91,
+          "clip": "clip_c2_0712.npz",
+          "wav_txt": " Davetleri bugün göndereceğim. Katkılarınız için hepinize teşekkür ederim. Sabırlı dinlediniz, nazikçe söz aldınız. Araya girdiğimde de anlayış gösterdiniz. Verimli bir toplantıydı.",
+          "mel_txt": " Davetleri bugün göndereceğim."
+        }
+      ],
+      "mel_l1_vs_hf_wav_mel": 0.0,
+      "encoder_cosine_sim": 0.99217
+    },
+    "bigvgan_mel100_to_mel80": {
+      "corpus_cer_pct": 1.514,
+      "corpus_wer_pct": 3.298,
+      "mean_clip_cer_pct": 4.478,
+      "median_clip_cer_pct": 0.0,
+      "p95_clip_cer_pct": 4.995,
+      "exact_match_clips_pct": 66.94,
+      "clips_cer_le_2pct": 88.7,
+      "total_chars": 116048,
+      "total_words": 17223,
+      "worst_5": [
+        {
+          "cer_pct": 1718.18,
+          "clip": "clip_c2_0622.npz",
+          "wav_txt": " Sen? Yok. Sen?",
+          "mel_txt": " Vardak tabak da lazım olur. Onları kim getirsin? Gönüllü var mı? Sen mi? Sağol yazdım. Kapanışa geliyorum ama önce son turu atalım. Herkes birer cümleyle söylesin. Eklemek istediği bir şey var mı? Sen? Yok. Sen?"
+        },
+        {
+          "cer_pct": 236.36,
+          "clip": "clip_c2_0767.npz",
+          "wav_txt": " Öncelikle ekipman rezervasyonunu ekleyin. Hayatı çok iyi.",
+          "mel_txt": " Öyleyse ekipman rezervasyonunu şimdiden eklemenizi öneririm. Kayak paketini eklediğiniz harika bir karar. Havalimanında stres yaşamazsınız. Şimdi yolcu bilgilerini doğrulayalım."
+        },
+        {
+          "cer_pct": 94.59,
+          "clip": "clip_c3_0513.npz",
+          "wav_txt": " Gerçekten mi? Mahalledeki tohum takası etkinliğine katılmaya karar vermişsin demek. Bak bu harika bir haber. Geçen sene gitmiştim herkes elindeki fazla tohumları getiriyor, küçük masalar kuruluyor, çay içliğinde sohbet ediliyor.",
+          "mel_txt": " Gerçekten mi?"
+        },
+        {
+          "cer_pct": 83.91,
+          "clip": "clip_c2_0712.npz",
+          "wav_txt": " Davetleri bugün göndereceğim. Katkılarınız için hepinize teşekkür ederim. Sabırlı dinlediniz, nazikçe söz aldınız. Araya girdiğimde de anlayış gösterdiniz. Verimli bir toplantıydı.",
+          "mel_txt": " Davetleri bugün göndereceğim."
+        },
+        {
+          "cer_pct": 66.51,
+          "clip": "clip_c4_0984.npz",
+          "wav_txt": " Yine de temel aynı kalır. Önce selam, sonra isim, ardından yardım teklifi. ''Merhaba, görüntülü destek hattına hoş geldiniz. Ben Elif. Sizi gayet net duyuyorum.'' derim. Teknik bir güvence, ilk saniyelerdeki kaygıyı azaltır.",
+          "mel_txt": " Yine de temel aynı kalır. Önce selam, sonra isim, ardından yardım teklifi."
+        }
+      ],
+      "mel_l1_vs_hf_wav_mel": 0.14389,
+      "encoder_cosine_sim": 0.91394
+    }
+  }
+}
