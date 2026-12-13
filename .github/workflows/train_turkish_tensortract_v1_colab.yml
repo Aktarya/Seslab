@@ -101,11 +101,18 @@ jobs:
               "--out-dir /content/out_inv "
               "--epochs ${EPOCHS} --train-only"
           )
-          run(
-              "python3 -u /content/Seslab/scripts/train_turkish_tensortract_v1.py "
-              "--out-dir /content/out_inv --eval-only"
-          )
+          eval_err = None
+          try:
+              run(
+                  "python3 -u /content/Seslab/scripts/train_turkish_tensortract_v1.py "
+                  "--out-dir /content/out_inv --eval-only"
+              )
+          except Exception as e:
+              eval_err = str(e)
+              print(f"UYARI: eval-only hatasi ({eval_err}), yine de egitilen model paketleniyor!", flush=True)
           run("tar -czf /content/out_inv.tar.gz -C /content/out_inv .")
+          if eval_err:
+              print(f"EVAL_ERR_FLAG: {eval_err}", flush=True)
           print(f"COLAB_TOPLAM_SURE_SN: {time.time() - t0:.1f}", flush=True)
           PYEOF
 
@@ -145,17 +152,20 @@ jobs:
           from gdrive_sync import GDriveClient
           gd = GDriveClient()
 
-          ckpt_p = "out_bundle/turkish_tensortract_v1.pt"
-          if os.path.isfile(ckpt_p):
-              gd.upload_file(ckpt_p, "Projeler/Seslab/models/turkish-tensortract-v1")
-              print("Drive MODEL yuklendi: turkish_tensortract_v1.pt", flush=True)
+          for mfn in ("turkish_tensortract_v1.pt", "eval_inputs.npz"):
+              mp_p = os.path.join("out_bundle", mfn)
+              if os.path.isfile(mp_p):
+                  gd.upload_file(mp_p, "Projeler/Seslab/models/turkish-tensortract-v1")
+                  print(f"Drive MODEL yuklendi: {mfn}", flush=True)
 
           for fn in sorted(os.listdir("out_bundle")):
               if fn.endswith((".wav", ".png", ".json")):
                   fp = os.path.join("out_bundle", fn)
                   gd.upload_file(fp, "Projeler/Seslab/audio/turkish-tensortract-v1")
                   shutil.copy2(fp, os.path.join("results", fn))
-          shutil.copy2("out_bundle/turkish_tensortract_v1_summary.json", "results/step2e_turkish_tensortract_v1_summary.json")
+          sum_p = "out_bundle/turkish_tensortract_v1_summary.json"
+          if os.path.isfile(sum_p):
+              shutil.copy2(sum_p, "results/step2e_turkish_tensortract_v1_summary.json")
           PYEOF
 
       - name: Ses ve grafik paketini Artifact olarak yukle
