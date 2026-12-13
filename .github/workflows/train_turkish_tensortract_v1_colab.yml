@@ -93,7 +93,7 @@ jobs:
           os.chdir("/content")
           run("rm -rf /content/Seslab /content/out_inv /content/out_inv.tar.gz")
           run("git clone --depth 1 https://github.com/${GITHUB_REPOSITORY}.git /content/Seslab")
-          run("pip install -q vocaltractlab-cython librosa scipy soundfile")
+          run("pip install -q vocaltractlab-cython librosa scipy soundfile pyworld")
           run(
               "python3 -u /content/Seslab/scripts/train_turkish_tensortract_v1.py "
               "--repo ${GITHUB_REPOSITORY} "
