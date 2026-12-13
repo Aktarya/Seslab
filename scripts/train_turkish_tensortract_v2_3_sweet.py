@@ -85,7 +85,7 @@ def run_eval_only(args):
         rep = evaluate_wav_safe(val_real_wav, w, mel_basis)
         rep["param_jitter"] = param_jitter_score(m_arr, m_std)
         rep.update(envelope_warble_metrics(w))
-        rep.update(silence_contrast_db(w))
+        rep.update(silence_contrast_db(val_real_wav, w))
         results[key] = rep
         print(
             f"  [{key:20s}] Mel100={rep['mel100_l1']:.4f} | MR-STFT={rep['mrstft']:.4f} | "
@@ -107,7 +107,7 @@ def run_eval_only(args):
                 w_map[bkey] = bw
                 brep = evaluate_wav_safe(val_real_wav, bw, mel_basis)
                 brep.update(envelope_warble_metrics(bw))
-                brep.update(silence_contrast_db(bw))
+                brep.update(silence_contrast_db(val_real_wav, bw))
                 results[bkey] = brep
 
     # ---- WHISPER-MEDIUM TURKCE CER / WER KIYASLAMASI ----
