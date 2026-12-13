@@ -288,8 +288,8 @@ def main():
     t_m_std = torch.from_numpy(m_std).unsqueeze(0).to(device)
     t_mel_mean = torch.from_numpy(mel_mean).unsqueeze(0).to(device)
     t_mel_std = torch.from_numpy(mel_std).unsqueeze(0).to(device)
-    t_lo = torch.from_numpy(lo_30).view(1, 30, 1).to(device)
-    t_hi = torch.from_numpy(hi_30).view(1, 30, 1).to(device)
+    t_lo_30 = torch.from_numpy(lo_30).view(1, 30, 1).to(device)
+    t_hi_30 = torch.from_numpy(hi_30).view(1, 30, 1).to(device)
 
     # Model & Egitim
     ds = InverseMapperDataset(train_items, mel_mean, mel_std, m_mean, m_std, seg_frames=128)
@@ -328,7 +328,7 @@ def main():
 
             with torch.amp.autocast("cuda", dtype=torch.float16, enabled=torch.cuda.is_available()):
                 m_norm_raw = inv_net(feat)
-                m_phys = torch.clamp(m_norm_raw * t_m_std + t_m_mean, t_lo, t_hi)
+                m_phys = torch.clamp(m_norm_raw * t_m_std + t_m_mean, t_lo_30, t_hi_30)
                 m_norm = (m_phys - t_m_mean) / t_m_std
 
                 pred_mel = surrogate(m_norm) * t_mel_std + t_mel_mean
@@ -372,7 +372,7 @@ def main():
             inv_ema.eval()
             with torch.inference_mode():
                 vm_n = inv_ema(t_val_feat)
-                vm_p = torch.clamp(vm_n * t_m_std + t_m_mean, t_lo, t_hi)
+                vm_p = torch.clamp(vm_n * t_m_std + t_m_mean, t_lo_30, t_hi_30)
                 vm_n2 = (vm_p - t_m_mean) / t_m_std
                 vp_mel = surrogate(vm_n2) * t_mel_std + t_mel_mean
                 v_l1 = float(F.l1_loss(vp_mel, t_val_rmel).item())
@@ -398,7 +398,7 @@ def main():
     t_inf0 = time.time()
     with torch.inference_mode():
         vm_n = inv_ema(t_val_feat)
-        m_T1 = torch.clamp(vm_n * t_m_std + t_m_mean, t_lo, t_hi).squeeze(0).cpu().numpy().T  # [T, 30]
+        m_T1 = torch.clamp(vm_n * t_m_std + t_m_mean, t_lo_30, t_hi_30).squeeze(0).cpu().numpy().T  # [T, 30]
     inf_ms = round((time.time() - t_inf0) * 1000.0, 1)
     print(f"Turkce TensorTract v1 tek klip cikis suresi: {inf_ms} ms!", flush=True)
 
