@@ -1,0 +1,146 @@
+name: Hakem Dogruluk Denetimi - 5 Saat WAV vs Mel (VUV + Whisper CER, Colab L4->T4)
+
+permissions:
+  contents: write
+
+on:
+  workflow_dispatch:
+    inputs:
+      batch_size:
+        description: 'Whisper batch boyutu (L4=16, T4=8)'
+        required: false
+        default: '16'
+
+jobs:
+  audit-mel-vs-wav:
+    runs-on: ubuntu-latest
+    timeout-minutes: 35
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Colab CLI (L4->T4) uzerinde 602 Klip WAV vs Mel Dogruluk Olcumu
+        env:
+          COLAB_REFRESH_TOKEN: ${{ secrets.COLAB_REFRESH_TOKEN }}
+          GITHUB_REPOSITORY: ${{ github.repository }}
+          GDRIVE_CLIENT_ID: ${{ secrets.GDRIVE_CLIENT_ID }}
+          GDRIVE_CLIENT_SECRET: ${{ secrets.GDRIVE_CLIENT_SECRET }}
+          GDRIVE_REFRESH_TOKEN: ${{ secrets.GDRIVE_REFRESH_TOKEN }}
+          BATCH_SIZE: ${{ github.event.inputs.batch_size || '16' }}
+        run: |
+          pip install -q google-colab-cli
+          mkdir -p out_bundle results /tmp/audit_in
+
+          python3 - << 'PYEOF'
+          import sys
+          sys.path.insert(0, "scripts")
+          from gdrive_sync import GDriveClient
+          gd = GDriveClient()
+          gd.download_file("Projeler/Seslab/models/turkish-tensortract-v2-2", "mel80_vuv_judge.pt", "/tmp/audit_in/mel80_vuv_judge.pt")
+          print("Indirildi: /tmp/audit_in/mel80_vuv_judge.pt", flush=True)
+          PYEOF
+
+          python3 - << 'EOF'
+          import json, os
+          tok = os.environ["COLAB_REFRESH_TOKEN"].strip()
+          adc = {
+              "type": "authorized_user",
+              "client_id": "764086051850-6qr4p6gpi6hn506pt8ejuq83di341hur.apps.googleusercontent.com",
+              "client_secret": "d-FL95Q19q7MQmFpd7hHD0Ty",
+              "refresh_token": tok,
+          }
+          with open("/tmp/colab_adc.json", "w") as f:
+              json.dump(adc, f)
+          os.chmod("/tmp/colab_adc.json", 0o600)
+          EOF
+
+          export GOOGLE_APPLICATION_CREDENTIALS=/tmp/colab_adc.json
+          SESSION="seslab-audit-judges"
+
+          cleanup() {
+            echo "=== COLAB VM KAPATILIYOR ==="
+            colab --auth=adc stop -s "$SESSION" || true
+            echo "=== BITIS KREDI DURUMU ==="
+            colab --auth=adc usage || true
+          }
+          trap cleanup EXIT
+
+          echo "=== BASLANGIC KREDI DURUMU ==="
+          colab --auth=adc usage || true
+
+          ALLOCATED_GPU=""
+          for G in L4 T4; do
+            if [ -n "$ALLOCATED_GPU" ]; then break; fi
+            echo "=== GPU DENENIYOR: $G ==="
+            if colab --auth=adc new -s "$SESSION" --gpu "$G"; then
+              ALLOCATED_GPU="$G"
+              echo "=== SECILEN GPU: $ALLOCATED_GPU ==="
+            else
+              echo "UYARI: $G su an dolu, siradaki GPU deneniyor..."
+              colab --auth=adc stop -s "$SESSION" >/dev/null 2>&1 || true
+            fi
+          done
+          if [ -z "$ALLOCATED_GPU" ]; then
+            echo "HATA: L4 ve T4 ayrilamadi!"
+            exit 1
+          fi
+
+          EFF_BS="$BATCH_SIZE"
+          if [ "$ALLOCATED_GPU" = "T4" ] && [ "$EFF_BS" -gt 8 ]; then
+            EFF_BS=8
+          fi
+
+          colab --auth=adc upload -s "$SESSION" /tmp/audit_in/mel80_vuv_judge.pt /content/mel80_vuv_judge.pt
+
+          cat << PYEOF > /tmp/run_audit_colab.py
+          import os, subprocess, sys, time
+          def run(cmd):
+              print(">>>", cmd, flush=True)
+              p = subprocess.Popen(cmd, shell=True, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, bufsize=1)
+              for line in p.stdout:
+                  sys.stdout.write(line)
+                  sys.stdout.flush()
+              rc = p.wait()
+              if rc != 0:
+                  raise RuntimeError(f"Komut basarisiz ({rc}): {cmd}")
+
+          run("git clone --depth 1 https://github.com/${GITHUB_REPOSITORY}.git /content/Seslab")
+          run("pip install -q pyworld librosa transformers accelerate scipy matplotlib")
+          run(
+              "python3 /content/Seslab/scripts/audit_mel_vs_wav_judges.py "
+              "--repo ${GITHUB_REPOSITORY} "
+              "--dataset-tag dataset-5h-v21 "
+              "--data-dir /content/audit_data "
+              "--vuv-ckpt /content/mel80_vuv_judge.pt "
+              "--out-dir /content/audit_out "
+              "--batch-size ${EFF_BS}"
+          )
+          PYEOF
+
+          colab --auth=adc exec -s "$SESSION" -f /tmp/run_audit_colab.py
+
+          colab --auth=adc download -s "$SESSION" /content/audit_out/audit_mel_vs_wav_summary.json out_bundle/audit_mel_vs_wav_summary.json
+          colab --auth=adc download -s "$SESSION" /content/audit_out/audit_mel_vs_wav_chart.png out_bundle/audit_mel_vs_wav_chart.png
+          cp out_bundle/* results/
+
+      - name: Denetim sonuclarini Artifact olarak yukle
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: audit-mel-vs-wav-results
+          path: |
+            results/audit_mel_vs_wav_summary.json
+            results/audit_mel_vs_wav_chart.png
+          if-no-files-found: ignore
+
+      - name: Ozeti repoya kaydet
+        if: success()
+        run: |
+          if [ -f results/audit_mel_vs_wav_summary.json ]; then
+            git config user.name "github-actions[bot]"
+            git config user.email "github-actions[bot]@users.noreply.github.com"
+            git add results/audit_mel_vs_wav_summary.json
+            git commit -m "chore: 5h WAV vs Mel hakem dogruluk denetim ozeti" || true
+            git push || true
+          fi
