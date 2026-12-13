@@ -1,0 +1,127 @@
+{
+  "version": "Step 2f-v2.2: Differentiable Mel80->Voicing (VUV) Judge + Whisper Intelligibility",
+  "vuv_judge_val_acc_pct": 92.47,
+  "inference_ms_14s_clip": 88.80000305175781,
+  "best_val_whisper_loss": 0.3776,
+  "reference_transcript_tr": "Şimdi şunları yapacağım. Önce kaydınızı güncelleyeceğim. Sonra size yazılı bir özet göndereceğim. En son da takip bildirimini açacağım. Bunların tamamı en fazla 3 dakika sürecek. Hattayken hepsini bitireceğim.",
+  "cer_wer_table": {
+    "A_raw": {
+      "cer_pct": 17.6,
+      "wer_pct": 35.7,
+      "transcript": "Şimdi şunları yapacağım. Önce kaydımızı nıncazlayacağım. Sonra size yazılı bir özellik göndereceğim. En sonunda takip videolarımı açacağım. Bunların tamamını en fazla 3 dakika süreceğim. Hatta iken hepsini bitireceğim."
+    },
+    "W3_v2_1": {
+      "cer_pct": 1.1,
+      "wer_pct": 3.6,
+      "transcript": "Şimdi şunları yapacağım. Önce kaydınızı güncelleyeceğim. Sonra size yazılı bir özet göndereceğim. En son da takip bildirimini açacağım. Bunların tamamı en fazla 3 dakika sürecek. Taktayken hepsini bitireceğim."
+    },
+    "W5_v2_2_vuv": {
+      "cer_pct": 9.1,
+      "wer_pct": 14.3,
+      "transcript": "Düşünümleri yapacağım. Önce kaydınızı güncelleyeceğim. Sonra size yazılı bir özet göndereceğim. En son da takip bildirimini açacağım. Bunların tamamı en fazla 3 dakika sürecek. Takdeyken cekini bitireceğim."
+    },
+    "W6_v2_2_f0lock": {
+      "cer_pct": 4.5,
+      "wer_pct": 10.7,
+      "transcript": "Şimdi şunları yapacağım. Önce kaydınızı güncelleyeceğim. Sonra size yazılı bir özet göndereceğim. En son da takip bildirimini açacağım. Bunların tamamı en fazla iki dakika sürecek. Taktayken tekfini bitireceğim."
+    }
+  },
+  "results": {
+    "W5_v2_2_vuv": {
+      "mel100_l1": 1.298,
+      "mrstft": 2.1389,
+      "f0_corr": 0.948,
+      "f0_med_err_hz": 3.58,
+      "real_voiced": 759,
+      "gen_voiced": 866,
+      "band_diffs_db": {
+        "0-1k": 0.7,
+        "1-4k": -0.14,
+        "4-8k": -5.23,
+        "8-12k": -7.11
+      },
+      "param_jitter": 0.1338,
+      "warble_8_25hz_pct": 6.7,
+      "sudden_jumps": 34,
+      "peak_4_5s": 0.528,
+      "silence_db": -47.3,
+      "speech_db": -19.7,
+      "contrast_db": 27.6,
+      "cer_pct": 9.1,
+      "wer_pct": 14.3,
+      "transcript": "Düşünümleri yapacağım. Önce kaydınızı güncelleyeceğim. Sonra size yazılı bir özet göndereceğim. En son da takip bildirimini açacağım. Bunların tamamı en fazla 3 dakika sürecek. Takdeyken cekini bitireceğim."
+    },
+    "W6_v2_2_f0lock": {
+      "mel100_l1": 1.2407,
+      "mrstft": 2.094,
+      "f0_corr": 0.942,
+      "f0_med_err_hz": 3.53,
+      "real_voiced": 759,
+      "gen_voiced": 986,
+      "band_diffs_db": {
+        "0-1k": 0.71,
+        "1-4k": 0.08,
+        "4-8k": -5.05,
+        "8-12k": -7.01
+      },
+      "param_jitter": 0.1304,
+      "warble_8_25hz_pct": 7.2,
+      "sudden_jumps": 43,
+      "peak_4_5s": 0.54,
+      "silence_db": -45.5,
+      "speech_db": -19.7,
+      "contrast_db": 25.8,
+      "cer_pct": 4.5,
+      "wer_pct": 10.7,
+      "transcript": "Şimdi şunları yapacağım. Önce kaydınızı güncelleyeceğim. Sonra size yazılı bir özet göndereceğim. En son da takip bildirimini açacağım. Bunların tamamı en fazla iki dakika sürecek. Taktayken tekfini bitireceğim."
+    },
+    "A_raw": {
+      "mel100_l1": 1.5125,
+      "mrstft": 2.6701,
+      "f0_corr": 0.926,
+      "f0_med_err_hz": 16.51,
+      "real_voiced": 759,
+      "gen_voiced": 1058,
+      "band_diffs_db": {
+        "0-1k": 4.46,
+        "1-4k": 2.03,
+        "4-8k": -2.78,
+        "8-12k": -3.06
+      },
+      "warble_8_25hz_pct": 4.9,
+      "sudden_jumps": 9,
+      "peak_4_5s": 0.601,
+      "silence_db": -36.4,
+      "speech_db": -17.3,
+      "contrast_db": 19.1,
+      "cer_pct": 17.6,
+      "wer_pct": 35.7,
+      "transcript": "Şimdi şunları yapacağım. Önce kaydımızı nıncazlayacağım. Sonra size yazılı bir özellik göndereceğim. En sonunda takip videolarımı açacağım. Bunların tamamını en fazla 3 dakika süreceğim. Hatta iken hepsini bitireceğim."
+    },
+    "W3_v2_1": {
+      "mel100_l1": 0.8875,
+      "mrstft": 1.8721,
+      "f0_corr": 0.936,
+      "f0_med_err_hz": 3.92,
+      "real_voiced": 759,
+      "gen_voiced": 1300,
+      "band_diffs_db": {
+        "0-1k": 1.51,
+        "1-4k": -0.81,
+        "4-8k": -4.07,
+        "8-12k": -4.81
+      },
+      "warble_8_25hz_pct": 6.1,
+      "sudden_jumps": 39,
+      "peak_4_5s": 0.471,
+      "silence_db": -36.5,
+      "speech_db": -19.3,
+      "contrast_db": 17.3,
+      "cer_pct": 1.1,
+      "wer_pct": 3.6,
+      "transcript": "Şimdi şunları yapacağım. Önce kaydınızı güncelleyeceğim. Sonra size yazılı bir özet göndereceğim. En son da takip bildirimini açacağım. Bunların tamamı en fazla 3 dakika sürecek. Taktayken hepsini bitireceğim."
+    }
+  },
+  "elapsed_min": 13.39,
+  "timestamp": "19:30:57 (TR)"
+}
