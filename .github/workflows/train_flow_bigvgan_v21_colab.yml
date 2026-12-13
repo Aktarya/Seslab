@@ -7,9 +7,13 @@ on:
   workflow_dispatch:
     inputs:
       epochs:
-        description: 'Flow Matching epoch sayisi'
+        description: 'Hedef toplam Flow Matching epoch sayisi'
         required: false
-        default: '1500'
+        default: '1650'
+      resume_from_drive:
+        description: 'Drive step3-flow-bigvgan-v21/flow_mel_gen.pt uzerinden devam et'
+        required: false
+        default: 'true'
 
 jobs:
   step3-flow-bigvgan-v21:
@@ -27,10 +31,23 @@ jobs:
           GDRIVE_CLIENT_ID: ${{ secrets.GDRIVE_CLIENT_ID }}
           GDRIVE_CLIENT_SECRET: ${{ secrets.GDRIVE_CLIENT_SECRET }}
           GDRIVE_REFRESH_TOKEN: ${{ secrets.GDRIVE_REFRESH_TOKEN }}
-          EPOCHS: ${{ github.event.inputs.epochs || '1500' }}
+          EPOCHS: ${{ github.event.inputs.epochs || '1650' }}
+          RESUME_DRIVE: ${{ github.event.inputs.resume_from_drive || 'false' }}
         run: |
           pip install -q google-colab-cli
-          mkdir -p out_bundle results
+          mkdir -p out_bundle results /tmp/flow_in
+
+          if [ "$RESUME_DRIVE" = "true" ]; then
+            echo "=== DRIVE'DAN MEVCUT Ep 823 MODELI INDIRILIYOR ==="
+            python3 - << 'PYEOF'
+            import sys
+            sys.path.insert(0, "scripts")
+            from gdrive_sync import GDriveClient
+            gd = GDriveClient()
+            gd.download_file("Projeler/Seslab/models/step3-flow-bigvgan-v21", "flow_mel_gen.pt", "/tmp/flow_in/resume_flow_mel_gen.pt")
+            print("Indirildi: /tmp/flow_in/resume_flow_mel_gen.pt", flush=True)
+            PYEOF
+          fi
 
           python3 - << 'EOF'
           import json, os
@@ -77,6 +94,10 @@ jobs:
             exit 1
           fi
 
+          if [ "$RESUME_DRIVE" = "true" ] && [ -f /tmp/flow_in/resume_flow_mel_gen.pt ]; then
+            colab --auth=adc upload -s "$SESSION" /tmp/flow_in/resume_flow_mel_gen.pt /content/resume_flow_mel_gen.pt
+          fi
+
           cat << PYEOF > /tmp/run_flow_v21.py
           import json, os, subprocess, sys, time
           t0 = time.time()
@@ -96,7 +117,7 @@ jobs:
           run("git clone --depth 1 https://github.com/NVIDIA/BigVGAN.git /content/BigVGAN")
           run("pip install -q librosa scipy soundfile pyworld transformers accelerate huggingface_hub einops")
 
-          # 1. Saf 100-bant Flow + BigVGAN v2 egitimi (dataset-5h-v21: gercek VTL 2.4.2 + v2.1 motor30)
+          resume_arg = "--resume-url file:///content/resume_flow_mel_gen.pt --lr 1.5e-4" if os.path.isfile("/content/resume_flow_mel_gen.pt") else "--lr 3e-4"
           run(
               "python3 -u /content/Seslab/scripts/train_flow_bigvgan.py "
               "--repo ${GITHUB_REPOSITORY} "
@@ -104,11 +125,10 @@ jobs:
               "--bigvgan-dir /content/BigVGAN "
               "--data-dir /content/data_flow_v21 "
               "--out-dir /content/out_flow_v21 "
-              "--epochs ${EPOCHS} --batch-size 32 --seg-frames 256 "
-              "--lr 3e-4 --p-uncond 0.10 --ode-steps 32 --sway-coef -0.5 --max-minutes 26.0"
+              f"--epochs ${EPOCHS} --batch-size 32 --seg-frames 256 {resume_arg} "
+              "--p-uncond 0.10 --ode-steps 32 --sway-coef -0.5 --max-minutes 27.0"
           )
 
-          # 2. Whisper-medium Turkce CER/WER + pyworld/kontrast ek degerlendirmesi
           eval_code = r'''
           import json, os, sys
           import librosa, numpy as np, torch
@@ -212,15 +232,17 @@ jobs:
           from gdrive_sync import GDriveClient
           gd = GDriveClient()
 
+          # Eski Ep 823 klasorune dokunmadan yeni klasore kaydet
+          dst_tag = "step3-flow-bigvgan-v21-ep1650" if os.environ.get("RESUME_DRIVE") == "true" else "step3-flow-bigvgan-v21"
           mp_p = os.path.join("out_bundle", "flow_mel_gen.pt")
           if os.path.isfile(mp_p):
-              gd.upload_file(mp_p, "Projeler/Seslab/models/step3-flow-bigvgan-v21")
-              print("Drive MODEL yuklendi (ayri klasor): flow_mel_gen.pt", flush=True)
+              gd.upload_file(mp_p, f"Projeler/Seslab/models/{dst_tag}")
+              print(f"Drive MODEL yuklendi ({dst_tag}): flow_mel_gen.pt", flush=True)
 
           for fn in sorted(os.listdir("out_bundle")):
               if fn.endswith((".wav", ".png", ".json")):
                   fp = os.path.join("out_bundle", fn)
-                  gd.upload_file(fp, "Projeler/Seslab/audio/step3-flow-bigvgan-v21")
+                  gd.upload_file(fp, f"Projeler/Seslab/audio/{dst_tag}")
                   shutil.copy2(fp, os.path.join("results", fn))
           sum_p = "out_bundle/step3_flow_summary.json"
           if os.path.isfile(sum_p):
@@ -246,5 +268,5 @@ jobs:
           git config user.name "Seslab Bot"
           git config user.email "bot@seslab.local"
           git add results/step3_flow_v21_summary.json
-          git diff --cached --quiet || git commit -m "Update Step 3 Flow + BigVGAN v2 (dataset-5h-v21) summary"
+          git diff --cached --quiet || git commit -m "Update Step 3 Flow + BigVGAN v2 (dataset-5h-v21 Ep1650) summary"
           git push
