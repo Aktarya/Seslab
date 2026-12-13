@@ -108,7 +108,7 @@ jobs:
           run("git clone --depth 1 https://github.com/${GITHUB_REPOSITORY}.git /content/Seslab")
           run("pip install -q pyworld librosa transformers accelerate scipy matplotlib")
           run(
-              "python3 /content/Seslab/scripts/audit_mel_vs_wav_judges.py "
+              "python3 -u /content/Seslab/scripts/audit_mel_vs_wav_judges.py "
               "--repo ${GITHUB_REPOSITORY} "
               "--dataset-tag dataset-5h-v21 "
               "--data-dir /content/audit_data "
@@ -118,7 +118,7 @@ jobs:
           )
           PYEOF
 
-          colab --auth=adc exec -s "$SESSION" -f /tmp/run_audit_colab.py
+          colab --auth=adc exec -s "$SESSION" --timeout 1800 -f /tmp/run_audit_colab.py
 
           colab --auth=adc download -s "$SESSION" /content/audit_out/audit_mel_vs_wav_summary.json out_bundle/audit_mel_vs_wav_summary.json
           colab --auth=adc download -s "$SESSION" /content/audit_out/audit_mel_vs_wav_chart.png out_bundle/audit_mel_vs_wav_chart.png
