@@ -18,7 +18,7 @@ on:
 jobs:
   turkish-tensortract-v1:
     runs-on: ubuntu-latest
-    timeout-minutes: 45
+    timeout-minutes: 28
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
@@ -105,7 +105,24 @@ jobs:
           print(f"COLAB_TOPLAM_SURE_SN: {time.time() - t0:.1f}", flush=True)
           PYEOF
 
-          colab --auth=adc exec -s "$SESSION" --timeout 3600 -f /tmp/run_trtt.py
+          python3 - << 'WATCHEOF'
+          import subprocess, sys
+          p = subprocess.Popen(
+              ["colab", "--auth=adc", "exec", "-s", "seslab-trtt", "--timeout", "1500", "-f", "/tmp/run_trtt.py"],
+              stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, bufsize=1
+          )
+          lost = False
+          for line in p.stdout:
+              sys.stdout.write(line)
+              sys.stdout.flush()
+              if "Connection was lost" in line or "RuntimeError:" in line:
+                  lost = True
+                  p.kill()
+                  break
+          rc = p.wait()
+          if lost or rc != 0:
+              raise SystemExit(1)
+          WATCHEOF
           colab --auth=adc download -s "$SESSION" /content/out_inv.tar.gz ./out_bundle/out_inv.tar.gz
           tar -xzf ./out_bundle/out_inv.tar.gz -C ./out_bundle/
           ls -la ./out_bundle/
