@@ -1,0 +1,147 @@
+name: Adim 3a - dataset-5h-v21 Uretimi (10 Paralel CPU + 1 Yonetici Birlestirici, 0 Kredi)
+
+permissions:
+  contents: write
+
+on:
+  workflow_dispatch:
+
+jobs:
+  synth-shard:
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      matrix:
+        shard_idx: [0, 1, 2, 3, 4, 5, 6, 7, 8, 9]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Bagimliliklar ve Drive modellerini indir (Shard ${{ matrix.shard_idx }})
+        env:
+          GDRIVE_CLIENT_ID: ${{ secrets.GDRIVE_CLIENT_ID }}
+          GDRIVE_CLIENT_SECRET: ${{ secrets.GDRIVE_CLIENT_SECRET }}
+          GDRIVE_REFRESH_TOKEN: ${{ secrets.GDRIVE_REFRESH_TOKEN }}
+        run: |
+          pip install -q torch --index-url https://download.pytorch.org/whl/cpu
+          pip install -q vocaltractlab-cython librosa scipy soundfile pyworld transformers
+          mkdir -p /tmp/models /tmp/shard_out
+          python3 - << 'PYEOF'
+          import sys
+          sys.path.insert(0, "scripts")
+          from gdrive_sync import GDriveClient
+          gd = GDriveClient()
+          gd.download_file("Projeler/Seslab/models/vtl-surrogate-whisper80", "vtl_surrogate_whisper80.pt", "/tmp/models/vtl_surrogate_whisper80.pt")
+          gd.download_file("Projeler/Seslab/models/turkish-tensortract-v2-1", "turkish_tensortract_v2_1_clean_sil.pt", "/tmp/models/turkish_tensortract_v2_1_clean_sil.pt")
+          PYEOF
+
+      - name: TR-TT v2.1 + Gercek C++ VTL 2.4.2 Sentezi (Shard ${{ matrix.shard_idx }}/10)
+        run: |
+          python3 -u scripts/build_dataset_5h_v21_shard.py \
+            --repo "${{ github.repository }}" \
+            --dataset-tag dataset-5h \
+            --speaker results/antalia_opt.speaker \
+            --surr-ckpt /tmp/models/vtl_surrogate_whisper80.pt \
+            --inv-ckpt /tmp/models/turkish_tensortract_v2_1_clean_sil.pt \
+            --data-dir /tmp/raw_dataset_5h \
+            --out-dir /tmp/shard_out \
+            --shard-idx ${{ matrix.shard_idx }} \
+            --num-shards 10
+
+      - name: Shard paketini Yonetici icin yukle
+        uses: actions/upload-artifact@v4
+        with:
+          name: dataset-5h-v21-shard-${{ matrix.shard_idx }}
+          path: |
+            /tmp/shard_out/dataset_5h_v21_part_*.tar.gz
+            /tmp/shard_out/shard_*_meta.json
+          retention-days: 3
+
+  merge-and-release:
+    name: Yonetici - 10 Shardi Dogrula, Birlestir ve Release Yayinla
+    needs: [synth-shard]
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Tum 10 shard artifactini indir
+        uses: actions/download-artifact@v4
+        with:
+          pattern: dataset-5h-v21-shard-*
+          path: /tmp/all_shards
+          merge-multiple: true
+
+      - name: Butunluk dogrulamasi (601 klip, sifir tekrar, clip_c4_1064 kontrolu)
+        run: |
+          python3 - << 'PYEOF'
+          import glob, json, os, tarfile, numpy as np
+
+          tars = sorted(glob.glob("/tmp/all_shards/dataset_5h_v21_part_*.tar.gz"))
+          metas = sorted(glob.glob("/tmp/all_shards/shard_*_meta.json"))
+          assert len(tars) == 10, f"Beklenen 10 tar.gz, bulunan {len(tars)}"
+          assert len(metas) == 10, f"Beklenen 10 meta.json, bulunan {len(metas)}"
+
+          seen = set()
+          total_mb = 0.0
+          val_ok = False
+          shard_summaries = []
+          for tp in tars:
+              total_mb += os.path.getsize(tp) / (1024 * 1024)
+              with tarfile.open(tp, "r:gz") as tf:
+                  members = [m for m in tf.getmembers() if m.name.endswith(".npz")]
+                  for m in members:
+                      assert m.name not in seen, f"Tekrarlanan klip: {m.name}"
+                      seen.add(m.name)
+                      if "1064" in m.name:
+                          f = tf.extractfile(m)
+                          d = np.load(f)
+                          assert "real_int16" in d and "vtl_int16" in d and "motor30_f16" in d
+                          assert d["motor30_f16"].shape[1] == 30
+                          assert len(d["real_int16"]) == len(d["vtl_int16"])
+                          val_ok = True
+          for mp in metas:
+              with open(mp, "r", encoding="utf-8") as f:
+                  shard_summaries.append(json.load(f))
+
+          assert val_ok, "clip_c4_1064.npz dogrulanamadi!"
+          assert len(seen) >= 600, f"Eksik klip sayisi: {len(seen)}"
+          manifest = {
+              "tag": "dataset-5h-v21",
+              "source_model": "TR-TT v2.1 (W3) + Real C++ VTL 2.4.2 (Geometric Glottis, antalia_opt.speaker)",
+              "total_clips": len(seen),
+              "num_parts": len(tars),
+              "total_size_mb": round(total_mb, 2),
+              "val_clip_1064_verified": val_ok,
+              "shards": shard_summaries,
+          }
+          os.makedirs("results", exist_ok=True)
+          with open("results/dataset_5h_v21_manifest.json", "w", encoding="utf-8") as f:
+              json.dump(manifest, f, indent=2, ensure_ascii=False)
+          print("YONETICI DOGRULAMA BASARILI:", json.dumps(manifest, ensure_ascii=False, indent=2))
+          PYEOF
+
+      - name: GitHub Release (dataset-5h-v21) olustur ve 10 parcayi yukle
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          if gh release view dataset-5h-v21 >/dev/null 2>&1; then
+            echo "Mevcut dataset-5h-v21 release guncelleniyor..."
+          else
+            gh release create dataset-5h-v21 \
+              --title "dataset-5h-v21 (TR-TT v2.1 + Gercek VTL 2.4.2)" \
+              --notes "601 klip: TR-TT v2.1 (W3) motor30 + Gercek C++ VTL 2.4.2 (antalia_opt.speaker, geometrik girtlak) 24 kHz WAV paketi."
+          fi
+          gh release upload dataset-5h-v21 /tmp/all_shards/dataset_5h_v21_part_*.tar.gz --clobber
+
+      - name: Dogrulama manifestini repoya kaydet
+        run: |
+          git config user.name "Seslab Bot"
+          git config user.email "bot@seslab.local"
+          git add results/dataset_5h_v21_manifest.json
+          git diff --cached --quiet || git commit -m "Add dataset-5h-v21 verified manifest (601 clips)"
+          git push
