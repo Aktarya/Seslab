@@ -99,7 +99,11 @@ jobs:
               "--repo ${GITHUB_REPOSITORY} "
               "--surr-ckpt /content/vtl_surrogate_v2_dagger.pt "
               "--out-dir /content/out_inv "
-              "--epochs ${EPOCHS}"
+              "--epochs ${EPOCHS} --train-only"
+          )
+          run(
+              "python3 -u /content/Seslab/scripts/train_turkish_tensortract_v1.py "
+              "--out-dir /content/out_inv --eval-only"
           )
           run("tar -czf /content/out_inv.tar.gz -C /content/out_inv .")
           print(f"COLAB_TOPLAM_SURE_SN: {time.time() - t0:.1f}", flush=True)
