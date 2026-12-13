@@ -216,10 +216,91 @@ def main():
     parser.add_argument("--out-dir", default="/content/out_inv")
     parser.add_argument("--epochs", type=int, default=300)
     parser.add_argument("--lr", type=float, default=4e-4)
+    parser.add_argument("--train-only", action="store_true")
+    parser.add_argument("--eval-only", action="store_true")
     args = parser.parse_args()
 
     os.makedirs(args.out_dir, exist_ok=True)
     os.makedirs(args.data_dir, exist_ok=True)
+    if args.eval_only:
+        import vocaltractlab_cython as vtl
+        shutil.copyfile(os.path.abspath(args.speaker), vtl.DEFAULT_SPEAKER_PATH)
+        ev = np.load(os.path.join(args.out_dir, "eval_inputs.npz"))
+        val_real_wav = ev["val_real_wav"]
+        m_T1, m_T2, m_T3 = ev["m_T1"], ev["m_T2"], ev["m_T3"]
+        t_lo, t_hi, g_lo, g_hi = ev["t_lo"], ev["t_hi"], ev["g_lo"], ev["g_hi"]
+        m_std = ev["m_std"]
+        sr_vtl = float(ev["sr_vtl"][0])
+        dur_s = float(ev["dur_s"][0])
+        val_hist_ep = ev["val_hist_ep"].tolist()
+        val_hist_mel = ev["val_hist_mel"].tolist()
+        best_val_mel = float(ev["best_val_mel"][0])
+        n_params = float(ev["n_params"][0])
+        inf_ms = float(ev["inf_ms"][0])
+        elapsed_tr_min = float(ev["elapsed_tr_min"][0])
+        t0_ev = time.time()
+        work_vtl = os.path.join(args.data_dir, "vtl_inv_eval")
+        os.makedirs(work_vtl, exist_ok=True)
+        mel_basis = librosa.filters.mel(sr=SR, n_fft=1024, n_mels=N_MELS, fmin=0, fmax=12000)
+        variants = [
+            ("T1_tr_tensortract", m_T1),
+            ("T2_tr_tensortract_f0lock", m_T2),
+            ("T3_raw_plus_f0_260", m_T3),
+        ]
+        results = {}
+        for key, m_arr in variants:
+            w = synth_vtl_geometric_rms(m_arr, dur_s, sr_vtl, t_lo, t_hi, g_lo, g_hi, work_vtl, key, normalize_rms=True)
+            write_wav_24k(os.path.join(args.out_dir, f"vtl_{key}.wav"), w)
+            rep = evaluate_wav(val_real_wav, w, mel_basis)
+            rep["param_jitter"] = param_jitter_score(m_arr, m_std)
+            rep.update(envelope_warble_metrics(w))
+            rep.update(silence_contrast_db(val_real_wav, w))
+            results[key] = rep
+            print(
+                f"  [{key:24s}] Mel100={rep['mel100_l1']:.4f} | MR-STFT={rep['mrstft']:.4f} | "
+                f"F0={rep['f0_corr']} ({rep['f0_med_err_hz']} Hz) | Kontrast={rep['contrast_db']} dB | "
+                f"Warble={rep['warble_8_25hz_pct']}% | Jitter={rep['param_jitter']}",
+                flush=True,
+            )
+        fig, axes = plt.subplots(1, 2, figsize=(12, 4.5))
+        axes[0].plot(val_hist_ep, val_hist_mel, marker="o", color="#2563eb", lw=2, label=f"En iyi: {best_val_mel:.4f}")
+        axes[0].set_title("Turkce TensorTract v1 Egitim Egrisi (Vekil VTL Mel L1)")
+        axes[0].set_xlabel("Epoch")
+        axes[0].set_ylabel("Mel100 L1")
+        axes[0].legend()
+        axes[0].grid(alpha=0.3)
+        names = ["A: Ham TT2", "E4: Adam Opt", "T3: TT2+F0(260)", "T1: TR-TT v1", "T2: TR-TT+F0"]
+        mel_v = [1.5117, 1.0168, results["T3_raw_plus_f0_260"]["mel100_l1"], results["T1_tr_tensortract"]["mel100_l1"], results["T2_tr_tensortract_f0lock"]["mel100_l1"]]
+        stft_v = [2.6699, 1.9978, results["T3_raw_plus_f0_260"]["mrstft"], results["T1_tr_tensortract"]["mrstft"], results["T2_tr_tensortract_f0lock"]["mrstft"]]
+        x = np.arange(len(names))
+        w_b = 0.36
+        axes[1].bar(x - w_b / 2, mel_v, width=w_b, color="#2563eb", label="Mel100 L1")
+        axes[1].bar(x + w_b / 2, stft_v, width=w_b, color="#16a34a", label="MR-STFT")
+        for i, (mv, sv) in enumerate(zip(mel_v, stft_v)):
+            axes[1].text(i - w_b / 2, mv + 0.03, f"{mv:.2f}", ha="center", fontsize=8)
+            axes[1].text(i + w_b / 2, sv + 0.03, f"{sv:.2f}", ha="center", fontsize=8)
+        axes[1].set_xticks(x)
+        axes[1].set_xticklabels(names, rotation=15)
+        axes[1].set_title("Gercek VTL 2.4.2 Final Kiyaslama (Dusuk Iyi)")
+        axes[1].legend(fontsize=8)
+        axes[1].grid(axis="y", alpha=0.3)
+        plt.tight_layout()
+        plt.savefig(os.path.join(args.out_dir, "turkish_tensortract_v1_grafik.png"), dpi=140)
+        plt.close(fig)
+        summary = {
+            "version": "Step 2e: Turkish TensorTract v1 (End-to-End Neural Inverse Mapper)",
+            "params_m": round(n_params, 2),
+            "inference_ms_14s_clip": inf_ms,
+            "best_val_surr_mel_l1": round(best_val_mel, 4),
+            "results": results,
+            "elapsed_min": round(elapsed_tr_min + (time.time() - t0_ev) / 60.0, 2),
+            "timestamp": (datetime.datetime.utcnow() + datetime.timedelta(hours=3)).strftime("%H:%M:%S (TR)"),
+        }
+        with open(os.path.join(args.out_dir, "turkish_tensortract_v1_summary.json"), "w", encoding="utf-8") as f:
+            json.dump(summary, f, ensure_ascii=False, indent=2)
+        print("\n=== OZET ===", flush=True)
+        print(json.dumps(summary, ensure_ascii=False, indent=2), flush=True)
+        return
     device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
     t0_all = time.time()
 
@@ -407,6 +488,24 @@ def main():
 
     m_T3 = val_raw_m30.copy()
     m_T3[:, 19] = np.clip(v_f0_f32, g_lo[0], g_hi[0])
+
+    np.savez_compressed(
+        os.path.join(args.out_dir, "eval_inputs.npz"),
+        val_real_wav=val_real_wav,
+        m_T1=m_T1, m_T2=m_T2, m_T3=m_T3,
+        t_lo=t_lo, t_hi=t_hi, g_lo=g_lo, g_hi=g_hi,
+        m_std=m_std, sr_vtl=np.array([sr_vtl], dtype=np.float32),
+        dur_s=np.array([dur_s], dtype=np.float32),
+        val_hist_ep=np.array(val_hist_ep, dtype=np.int32),
+        val_hist_mel=np.array(val_hist_mel, dtype=np.float32),
+        best_val_mel=np.array([best_val_mel], dtype=np.float32),
+        n_params=np.array([n_params], dtype=np.float32),
+        inf_ms=np.array([inf_ms], dtype=np.float32),
+        elapsed_tr_min=np.array([(time.time() - t0_all) / 60.0], dtype=np.float32),
+    )
+    if args.train_only:
+        print("TRAIN_ONLY tamamlandi, temiz surecte degerlendirmeye geciliyor.", flush=True)
+        return
 
     work_vtl = os.path.join(args.data_dir, "vtl_inv_eval")
     os.makedirs(work_vtl, exist_ok=True)
