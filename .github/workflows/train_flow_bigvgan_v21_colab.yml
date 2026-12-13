@@ -38,14 +38,16 @@ jobs:
           mkdir -p out_bundle results /tmp/flow_in
 
           python3 - << 'PYEOF'
-          import os, sys
+          import json, os
           if os.environ.get("RESUME_DRIVE") == "true":
-              print("=== DRIVE'DAN MEVCUT Ep 823 MODELI INDIRILIYOR ===", flush=True)
-              sys.path.insert(0, "scripts")
-              from gdrive_sync import GDriveClient
-              gd = GDriveClient()
-              gd.download_file("Projeler/Seslab/models/step3-flow-bigvgan-v21", "flow_mel_gen.pt", "/tmp/flow_in/resume_flow_mel_gen.pt")
-              print("Indirildi: /tmp/flow_in/resume_flow_mel_gen.pt", flush=True)
+              creds = {
+                  "GDRIVE_CLIENT_ID": os.environ["GDRIVE_CLIENT_ID"],
+                  "GDRIVE_CLIENT_SECRET": os.environ["GDRIVE_CLIENT_SECRET"],
+                  "GDRIVE_REFRESH_TOKEN": os.environ["GDRIVE_REFRESH_TOKEN"],
+              }
+              with open("/tmp/flow_in/gd_creds.json", "w") as f:
+                  json.dump(creds, f)
+              os.chmod("/tmp/flow_in/gd_creds.json", 0o600)
           PYEOF
 
           python3 - << 'EOF'
@@ -93,8 +95,8 @@ jobs:
             exit 1
           fi
 
-          if [ "$RESUME_DRIVE" = "true" ] && [ -f /tmp/flow_in/resume_flow_mel_gen.pt ]; then
-            colab --auth=adc upload -s "$SESSION" /tmp/flow_in/resume_flow_mel_gen.pt /content/resume_flow_mel_gen.pt
+          if [ "$RESUME_DRIVE" = "true" ] && [ -f /tmp/flow_in/gd_creds.json ]; then
+            colab --auth=adc upload -s "$SESSION" /tmp/flow_in/gd_creds.json /content/gd_creds.json
           fi
 
           cat << PYEOF > /tmp/run_flow_v21.py
@@ -113,6 +115,16 @@ jobs:
           os.chdir("/content")
           run("rm -rf /content/Seslab /content/BigVGAN /content/out_flow_v21 /content/out_flow_v21.tar.gz")
           run("git clone --depth 1 https://github.com/${GITHUB_REPOSITORY}.git /content/Seslab")
+          if os.path.isfile("/content/gd_creds.json"):
+              print("=== COLAB ICINDEN DRIVE Ep 823 MODELI INDIRILIYOR ===", flush=True)
+              with open("/content/gd_creds.json") as _cf:
+                  for _k, _v in json.load(_cf).items():
+                      os.environ[_k] = _v
+              os.remove("/content/gd_creds.json")
+              sys.path.insert(0, "/content/Seslab/scripts")
+              from gdrive_sync import GDriveClient
+              GDriveClient().download_file("Projeler/Seslab/models/step3-flow-bigvgan-v21", "flow_mel_gen.pt", "/content/resume_flow_mel_gen.pt")
+              print("Colab icine indirildi:", os.path.getsize("/content/resume_flow_mel_gen.pt"), "bytes", flush=True)
           run("git clone --depth 1 https://github.com/NVIDIA/BigVGAN.git /content/BigVGAN")
           run("pip install -q librosa scipy soundfile pyworld transformers accelerate huggingface_hub einops")
 
