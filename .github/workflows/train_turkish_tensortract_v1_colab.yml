@@ -105,22 +105,30 @@ jobs:
           print(f"COLAB_TOPLAM_SURE_SN: {time.time() - t0:.1f}", flush=True)
           PYEOF
 
+          sleep 4
           python3 - << 'WATCHEOF'
-          import subprocess, sys
-          p = subprocess.Popen(
-              ["colab", "--auth=adc", "exec", "-s", "seslab-trtt", "--timeout", "1500", "-f", "/tmp/run_trtt.py"],
-              stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, bufsize=1
-          )
-          lost = False
-          for line in p.stdout:
-              sys.stdout.write(line)
-              sys.stdout.flush()
-              if "Connection was lost" in line or "RuntimeError:" in line:
-                  lost = True
-                  p.kill()
-                  break
-          rc = p.wait()
-          if lost or rc != 0:
+          import subprocess, sys, time
+          for attempt in range(1, 3):
+              print(f"=== colab exec deneme {attempt}/2 ===", flush=True)
+              p = subprocess.Popen(
+                  ["colab", "--auth=adc", "exec", "-s", "seslab-trtt", "--timeout", "1500", "-f", "/tmp/run_trtt.py"],
+                  stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, bufsize=1
+              )
+              lost = False
+              for line in p.stdout:
+                  sys.stdout.write(line)
+                  sys.stdout.flush()
+                  if "Connection was lost" in line:
+                      lost = True
+                      p.kill()
+                      break
+              rc = p.wait()
+              if not lost and rc == 0:
+                  raise SystemExit(0)
+              if lost and attempt < 2:
+                  print("WebSocket koptu, 5 sn bekleyip tekrar baglaniliyor...", flush=True)
+                  time.sleep(5)
+                  continue
               raise SystemExit(1)
           WATCHEOF
           colab --auth=adc download -s "$SESSION" /content/out_inv.tar.gz ./out_bundle/out_inv.tar.gz
