@@ -37,17 +37,16 @@ jobs:
           pip install -q google-colab-cli
           mkdir -p out_bundle results /tmp/flow_in
 
-          if [ "$RESUME_DRIVE" = "true" ]; then
-            echo "=== DRIVE'DAN MEVCUT Ep 823 MODELI INDIRILIYOR ==="
-            python3 - << 'PYEOF'
-            import sys
-            sys.path.insert(0, "scripts")
-            from gdrive_sync import GDriveClient
-            gd = GDriveClient()
-            gd.download_file("Projeler/Seslab/models/step3-flow-bigvgan-v21", "flow_mel_gen.pt", "/tmp/flow_in/resume_flow_mel_gen.pt")
-            print("Indirildi: /tmp/flow_in/resume_flow_mel_gen.pt", flush=True)
-            PYEOF
-          fi
+          python3 - << 'PYEOF'
+          import os, sys
+          if os.environ.get("RESUME_DRIVE") == "true":
+              print("=== DRIVE'DAN MEVCUT Ep 823 MODELI INDIRILIYOR ===", flush=True)
+              sys.path.insert(0, "scripts")
+              from gdrive_sync import GDriveClient
+              gd = GDriveClient()
+              gd.download_file("Projeler/Seslab/models/step3-flow-bigvgan-v21", "flow_mel_gen.pt", "/tmp/flow_in/resume_flow_mel_gen.pt")
+              print("Indirildi: /tmp/flow_in/resume_flow_mel_gen.pt", flush=True)
+          PYEOF
 
           python3 - << 'EOF'
           import json, os
