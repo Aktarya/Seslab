@@ -1,0 +1,73 @@
+{
+  "version": "Step 2e: Turkish TensorTract v1 (End-to-End Neural Inverse Mapper)",
+  "params_m": 7.33,
+  "inference_ms_14s_clip": 3.200000047683716,
+  "best_val_surr_mel_l1": 0.593,
+  "results": {
+    "T1_tr_tensortract": {
+      "mel100_l1": 1.1481,
+      "mrstft": 2.0265,
+      "f0_corr": 0.989,
+      "f0_med_err_hz": 3.06,
+      "real_voiced": 759,
+      "gen_voiced": 1090,
+      "band_diffs_db": {
+        "0-1k": 1.22,
+        "1-4k": 0.36,
+        "4-8k": -1.02,
+        "8-12k": -1.88
+      },
+      "param_jitter": 0.0647,
+      "warble_8_25hz_pct": 5.8,
+      "sudden_jumps": 29,
+      "peak_4_5s": 0.64,
+      "silence_db": -35.5,
+      "speech_db": -20.2,
+      "contrast_db": 15.3
+    },
+    "T2_tr_tensortract_f0lock": {
+      "mel100_l1": 1.1491,
+      "mrstft": 2.0276,
+      "f0_corr": 0.989,
+      "f0_med_err_hz": 2.98,
+      "real_voiced": 759,
+      "gen_voiced": 1081,
+      "band_diffs_db": {
+        "0-1k": 1.22,
+        "1-4k": 0.36,
+        "4-8k": -0.97,
+        "8-12k": -1.97
+      },
+      "param_jitter": 0.0646,
+      "warble_8_25hz_pct": 5.7,
+      "sudden_jumps": 33,
+      "peak_4_5s": 0.656,
+      "silence_db": -35.4,
+      "speech_db": -20.2,
+      "contrast_db": 15.3
+    },
+    "T3_raw_plus_f0_260": {
+      "mel100_l1": 1.498,
+      "mrstft": 2.2579,
+      "f0_corr": 0.992,
+      "f0_med_err_hz": 3.02,
+      "real_voiced": 759,
+      "gen_voiced": 1020,
+      "band_diffs_db": {
+        "0-1k": 1.49,
+        "1-4k": 0.96,
+        "4-8k": -4.96,
+        "8-12k": -5.6
+      },
+      "param_jitter": 0.0864,
+      "warble_8_25hz_pct": 6.6,
+      "sudden_jumps": 36,
+      "peak_4_5s": 0.468,
+      "silence_db": -39.1,
+      "speech_db": -19.7,
+      "contrast_db": 19.3
+    }
+  },
+  "elapsed_min": 14.19,
+  "timestamp": "05:20:39 (TR)"
+}
