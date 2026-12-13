@@ -12,6 +12,7 @@ uc-uca (end-to-end) egitilir:
 import argparse
 import copy
 import datetime
+import faulthandler
 import json
 import math
 import multiprocessing as mp
@@ -37,7 +38,7 @@ SCRIPT_DIR = os.path.dirname(os.path.abspath(__file__))
 if SCRIPT_DIR not in sys.path:
     sys.path.insert(0, SCRIPT_DIR)
 
-from train_flow_v2 import SR, HOP_LENGTH, N_MELS, download_dataset, write_wav_24k
+from train_flow_v2 import SR, HOP_LENGTH, N_MELS, download_dataset, write_wav_24k, mr_stft_loss
 from train_vtl_surrogate_opt import (
     ConvNeXtBlock1D,
     VTLSurrogateNet,
@@ -206,7 +207,53 @@ def silence_contrast_db(real_wav: np.ndarray, gen_wav: np.ndarray) -> dict:
     return {"silence_db": round(s_db, 1), "speech_db": round(sp_db, 1), "contrast_db": round(sp_db - s_db, 1)}
 
 
+def evaluate_wav_safe(real_wav: np.ndarray, gen_wav: np.ndarray, mel_basis: np.ndarray) -> dict:
+    """Numba/librosa.pyin kullanmadan (Python 3.13 segfaultsuz) pyworld F0 + Mel100 + MR-STFT olcer."""
+    import pyworld as pw
+    L = min(len(real_wav), len(gen_wav))
+    r, g = real_wav[:L].astype(np.float32), gen_wav[:L].astype(np.float32)
+    mr = compute_mel100(r, mel_basis)
+    mg = compute_mel100(g, mel_basis)
+    tm = min(mr.shape[1], mg.shape[1])
+    mel_l1 = float(np.mean(np.abs(mg[:, :tm] - mr[:, :tm])))
+    stft_l = float(mr_stft_loss(torch.from_numpy(g).unsqueeze(0), torch.from_numpy(r).unsqueeze(0)))
+
+    fp_ms = (HOP_LENGTH / float(SR)) * 1000.0
+    r64, g64 = r.astype(np.float64), g.astype(np.float64)
+    _fr, tr = pw.dio(r64, SR, f0_floor=60.0, f0_ceil=260.0, frame_period=fp_ms)
+    f_r = pw.stonemask(r64, _fr, tr, SR)
+    _fg, tg = pw.dio(g64, SR, f0_floor=60.0, f0_ceil=260.0, frame_period=fp_ms)
+    f_g = pw.stonemask(g64, _fg, tg, SR)
+
+    mm = min(len(f_r), len(f_g))
+    f_r, f_g = f_r[:mm], f_g[:mm]
+    v_r = (f_r >= 60.0) & (f_r <= 260.0)
+    v_g = (f_g >= 60.0) & (f_g <= 260.0)
+    both = v_r & v_g & np.isfinite(f_r) & np.isfinite(f_g)
+    f0_corr = float(np.corrcoef(f_r[both], f_g[both])[0, 1]) if both.sum() > 5 else 0.0
+    f0_err = float(np.median(np.abs(f_r[both] - f_g[both]))) if both.sum() > 5 else 999.0
+
+    sr_mag = np.abs(librosa.stft(r, n_fft=1024, hop_length=HOP_LENGTH)) + 1e-7
+    sg_mag = np.abs(librosa.stft(g, n_fft=1024, hop_length=HOP_LENGTH)) + 1e-7
+    freqs = librosa.fft_frequencies(sr=SR, n_fft=1024)
+    bands = {}
+    for lbl, lo, hi in [("0-1k", 0, 1000), ("1-4k", 1000, 4000), ("4-8k", 4000, 8000), ("8-12k", 8000, 12000)]:
+        mask = (freqs >= lo) & (freqs < hi)
+        bands[lbl] = round(float(20.0 * np.log10(sg_mag[mask].mean()) - 20.0 * np.log10(sr_mag[mask].mean())), 2)
+
+    return {
+        "mel100_l1": round(mel_l1, 4),
+        "mrstft": round(stft_l, 4),
+        "f0_corr": round(f0_corr, 3),
+        "f0_med_err_hz": round(f0_err, 2),
+        "real_voiced": int(v_r.sum()),
+        "gen_voiced": int(v_g.sum()),
+        "band_diffs_db": bands,
+    }
+
+
 def main():
+    faulthandler.enable()
     parser = argparse.ArgumentParser()
     parser.add_argument("--repo", default="Aktarya/Seslab")
     parser.add_argument("--dataset-tag", default="dataset-5h")
@@ -251,7 +298,7 @@ def main():
         for key, m_arr in variants:
             w = synth_vtl_geometric_rms(m_arr, dur_s, sr_vtl, t_lo, t_hi, g_lo, g_hi, work_vtl, key, normalize_rms=True)
             write_wav_24k(os.path.join(args.out_dir, f"vtl_{key}.wav"), w)
-            rep = evaluate_wav(val_real_wav, w, mel_basis)
+            rep = evaluate_wav_safe(val_real_wav, w, mel_basis)
             rep["param_jitter"] = param_jitter_score(m_arr, m_std)
             rep.update(envelope_warble_metrics(w))
             rep.update(silence_contrast_db(val_real_wav, w))
@@ -521,7 +568,7 @@ def main():
     for key, m_arr in variants:
         w = synth_vtl_geometric_rms(m_arr, dur_s, sr_vtl, t_lo, t_hi, g_lo, g_hi, work_vtl, key, normalize_rms=True)
         write_wav_24k(os.path.join(args.out_dir, f"vtl_{key}.wav"), w)
-        rep = evaluate_wav(val_real_wav, w, mel_basis)
+        rep = evaluate_wav_safe(val_real_wav, w, mel_basis)
         rep["param_jitter"] = param_jitter_score(m_arr, m_std)
         rep.update(envelope_warble_metrics(w))
         rep.update(silence_contrast_db(val_real_wav, w))
