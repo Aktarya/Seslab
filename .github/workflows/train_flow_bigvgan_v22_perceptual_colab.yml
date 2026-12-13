@@ -1,4 +1,4 @@
-name: Adim 3 - Flow v2.2 Perceptual (Sifirdan Mel100-VUV + Whisper + Mel-Grad, Colab L4->T4)
+name: Adim 3 - Flow v2.2 Perceptual (Ep 155 -> 1650 Gece Tek Kosu, 100-Ep Drive Yedekli, Colab L4->T4)
 
 permissions:
   contents: write
@@ -9,43 +9,55 @@ on:
       epochs:
         description: 'Hedef toplam epoch sayisi'
         required: false
-        default: '1000'
-      w_vuv:
-        description: 'Dogrudan 100-bant VUV agirligi'
+        default: '1650'
+      resume_from_drive:
+        description: 'Drive step3-flow-bigvgan-v22-perceptual Ep 155 uzerinden devam et'
         required: false
-        default: '0.08'
-      w_grad:
-        description: 'Spektral keskinlik (Mel-Gradient) agirligi'
+        default: 'true'
+      whisper_every:
+        description: 'Ep <= 1250 Whisper adim araligi'
         required: false
-        default: '0.10'
-      w_whisp:
-        description: 'Hafif Whisper-Small Encoder agirligi'
+        default: '6'
+      whisper_every_late:
+        description: 'Ep > 1250 Whisper adim araligi'
         required: false
-        default: '0.06'
+        default: '4'
 
 jobs:
   step3-flow-v22-perceptual:
     runs-on: ubuntu-latest
-    timeout-minutes: 50
+    timeout-minutes: 330
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
         with:
           python-version: '3.12'
-      - name: Colab CLI (L4->T4) uzerinde Flow v2.2 Perceptual Sifirdan Egit ve Test Et
+      - name: Colab CLI (L4->T4) uzerinde Flow v2.2 Ep 155 -> 1650 Tek Kosuda Tamamla
         env:
           COLAB_REFRESH_TOKEN: ${{ secrets.COLAB_REFRESH_TOKEN }}
           GITHUB_REPOSITORY: ${{ github.repository }}
           GDRIVE_CLIENT_ID: ${{ secrets.GDRIVE_CLIENT_ID }}
           GDRIVE_CLIENT_SECRET: ${{ secrets.GDRIVE_CLIENT_SECRET }}
           GDRIVE_REFRESH_TOKEN: ${{ secrets.GDRIVE_REFRESH_TOKEN }}
-          EPOCHS: ${{ github.event.inputs.epochs || '1000' }}
-          W_VUV: ${{ github.event.inputs.w_vuv || '0.08' }}
-          W_GRAD: ${{ github.event.inputs.w_grad || '0.10' }}
-          W_WHISP: ${{ github.event.inputs.w_whisp || '0.06' }}
+          EPOCHS: ${{ github.event.inputs.epochs || '1650' }}
+          RESUME_DRIVE: ${{ github.event.inputs.resume_from_drive || 'true' }}
+          WH_EVERY: ${{ github.event.inputs.whisper_every || '6' }}
+          WH_LATE: ${{ github.event.inputs.whisper_every_late || '4' }}
         run: |
           pip install -q google-colab-cli
-          mkdir -p out_bundle results
+          mkdir -p out_bundle results /tmp/v22_in
+
+          python3 - << 'PYEOF'
+          import json, os
+          creds = {
+              "GDRIVE_CLIENT_ID": os.environ["GDRIVE_CLIENT_ID"],
+              "GDRIVE_CLIENT_SECRET": os.environ["GDRIVE_CLIENT_SECRET"],
+              "GDRIVE_REFRESH_TOKEN": os.environ["GDRIVE_REFRESH_TOKEN"],
+          }
+          with open("/tmp/v22_in/gd_creds.json", "w") as f:
+              json.dump(creds, f)
+          os.chmod("/tmp/v22_in/gd_creds.json", 0o600)
+          PYEOF
 
           python3 - << 'EOF'
           import json, os
@@ -92,8 +104,14 @@ jobs:
             exit 1
           fi
 
-          cat << PYEOF > /tmp/run_flow_v22.py
-          import json, os, subprocess, sys, time
+          colab --auth=adc upload -s "$SESSION" /tmp/v22_in/gd_creds.json /content/gd_creds.json
+
+          cat << PYEOF > /tmp/launch_flow_v22.py
+          import os, subprocess, textwrap
+
+          runner = r'''#!/usr/bin/env python3
+          import json, os, subprocess, sys, textwrap, time, traceback
+
           t0 = time.time()
           def run(cmd):
               print(">>>", cmd, flush=True)
@@ -105,25 +123,45 @@ jobs:
               if rc != 0:
                   raise RuntimeError(f"Hata ({rc}): {cmd}")
 
-          os.chdir("/content")
-          run("rm -rf /content/Seslab /content/BigVGAN /content/out_flow_v22 /content/out_flow_v22.tar.gz")
-          run("git clone --depth 1 https://github.com/${GITHUB_REPOSITORY}.git /content/Seslab")
-          run("git clone --depth 1 https://github.com/NVIDIA/BigVGAN.git /content/BigVGAN")
-          run("pip install -q librosa scipy soundfile pyworld transformers accelerate huggingface_hub einops")
+          try:
+              os.chdir("/content")
+              with open("/content/gd_creds.json") as cf:
+                  for k, v in json.load(cf).items():
+                      os.environ[k] = v
 
-          run(
-              "python3 -u /content/Seslab/scripts/train_flow_bigvgan_v22_perceptual.py "
-              "--repo ${GITHUB_REPOSITORY} "
-              "--dataset-tag dataset-5h-v21 "
-              "--bigvgan-dir /content/BigVGAN "
-              "--data-dir /content/data_flow_v22 "
-              "--out-dir /content/out_flow_v22 "
-              "--epochs ${EPOCHS} --batch-size 32 --seg-frames 256 --lr 3e-4 "
-              "--w-vuv ${W_VUV} --w-grad ${W_GRAD} --w-whisp ${W_WHISP} "
-              "--aux-start-ep 40 --aux-ramp-ep 80 --max-minutes 26.0"
-          )
+              run("rm -rf /content/Seslab /content/BigVGAN /content/out_flow_v22 /content/out_flow_v22.tar.gz")
+              run("git clone --depth 1 https://github.com/__REPO__.git /content/Seslab")
+              run("git clone --depth 1 https://github.com/NVIDIA/BigVGAN.git /content/BigVGAN")
+              run("pip install -q librosa scipy soundfile pyworld transformers accelerate huggingface_hub einops")
 
-          eval_code = r'''
+              resume_args = ""
+              if "__RESUME__" == "true":
+                  print("=== COLAB ICINDEN DRIVE Ep 155 + VUV100 INDIRILIYOR ===", flush=True)
+                  sys.path.insert(0, "/content/Seslab/scripts")
+                  from gdrive_sync import GDriveClient
+                  gd = GDriveClient()
+                  gd.download_file("Projeler/Seslab/models/step3-flow-bigvgan-v22-perceptual", "flow_mel_gen.pt", "/content/resume_v22.pt")
+                  gd.download_file("Projeler/Seslab/models/step3-flow-bigvgan-v22-perceptual", "mel100_vuv_judge.pt", "/content/vuv100.pt")
+                  print("Indirildi:", os.path.getsize("/content/resume_v22.pt"), os.path.getsize("/content/vuv100.pt"), flush=True)
+                  resume_args = "--resume-ckpt /content/resume_v22.pt --vuv-ckpt /content/vuv100.pt --lr 2.5e-4"
+              else:
+                  resume_args = "--lr 3e-4"
+
+              run(
+                  "python3 -u /content/Seslab/scripts/train_flow_bigvgan_v22_perceptual.py "
+                  "--repo __REPO__ "
+                  "--dataset-tag dataset-5h-v21 "
+                  "--bigvgan-dir /content/BigVGAN "
+                  "--data-dir /content/data_flow_v22 "
+                  "--out-dir /content/out_flow_v22 "
+                  f"--epochs __EPOCHS__ --batch-size 32 --seg-frames 256 {resume_args} "
+                  "--w-vuv 0.08 --w-grad 0.10 --w-whisp 0.06 "
+                  "--whisper-every __WH_EVERY__ --whisper-every-late __WH_LATE__ --whisper-late-ep 1250 "
+                  "--drive-backup-dir Projeler/Seslab/models/step3-flow-bigvgan-v22-perceptual-ep1650 "
+                  "--backup-every 100 --max-minutes 290.0"
+              )
+
+              eval_code = """
           import json, os, sys
           import librosa, numpy as np, torch
           sys.path.insert(0, "/content/Seslab/scripts")
@@ -162,14 +200,14 @@ jobs:
               return proc.batch_decode(ids, skip_special_tokens=True)[0].strip()
 
           ref_text = tr_txt(w_real)
-          print("=== WHISPER-MEDIUM TURKCE CER/WER (FLOW v2.2 PERCEPTUAL) ===", flush=True)
+          print("=== WHISPER-MEDIUM TURKCE CER/WER (FLOW v2.2 EP 1650) ===", flush=True)
           print(f"  [REFERANS] {ref_text}", flush=True)
           cer_table = {}
-          for k, w in [("Flow_v22_Perceptual", w_flow), ("BigVGAN_Oracle", w_orac)]:
+          for k, w in [("Flow_v22_Perceptual_1650", w_flow), ("BigVGAN_Oracle", w_orac)]:
               hyp = tr_txt(w)
               cer, wer = compute_cer_wer(ref_text, hyp)
               cer_table[k] = {"cer_pct": cer, "wer_pct": wer, "transcript": hyp}
-              print(f"  [{k:20s}] CER={cer:5.1f}% | WER={wer:5.1f}% | Metin: {hyp}", flush=True)
+              print(f"  [{k:24s}] CER={cer:5.1f}% | WER={wer:5.1f}% | Metin: {hyp}", flush=True)
 
           summary["dataset_tag"] = "dataset-5h-v21"
           summary["reference_transcript_tr"] = ref_text
@@ -177,47 +215,102 @@ jobs:
           with open(sum_p, "w", encoding="utf-8") as f:
               json.dump(summary, f, ensure_ascii=False, indent=2)
           print("WHISPER_EVAL_OK", flush=True)
-          '''
-          with open("/tmp/eval_flow_v22_whisper.py", "w") as ef:
-              ef.write(eval_code)
-          try:
-              run("python3 -u /tmp/eval_flow_v22_whisper.py")
-          except Exception as e:
-              print(f"UYARI: Whisper ek eval hatasi ({e}), yine de model ve sesler paketleniyor!", flush=True)
+          """
+              with open("/tmp/eval_flow_v22_whisper.py", "w") as ef:
+                  ef.write(textwrap.dedent(eval_code).lstrip("\n"))
+              try:
+                  run("python3 -u /tmp/eval_flow_v22_whisper.py")
+              except Exception as e:
+                  print(f"UYARI: Whisper ek eval hatasi ({e})", flush=True)
 
-          run("tar -czf /content/out_flow_v22.tar.gz -C /content/out_flow_v22 .")
-          print(f"COLAB_TOPLAM_SURE_SN: {time.time() - t0:.1f}", flush=True)
+              # Sadece ses, grafik ve ozet JSON'u kucuk tar yap (120 MB model zaten Drive'da!)
+              run("tar -czf /content/out_flow_v22_media.tar.gz -C /content/out_flow_v22 val_orijinal.wav val_flow_bigvgan.wav val_bigvgan_oracle.wav step3_flow_grafik.png step3_flow_summary.json")
+              if os.path.isfile("/content/gd_creds.json"):
+                  os.remove("/content/gd_creds.json")
+              print(f"COLAB_TOPLAM_SURE_SN: {time.time() - t0:.1f}", flush=True)
+              with open("/content/DONE_OK", "w") as df:
+                  df.write("OK\n")
+          except Exception as e:
+              traceback.print_exc()
+              with open("/content/DONE_ERR", "w") as df:
+                  df.write(str(e) + "\n")
+              sys.exit(1)
+          '''
+
+          runner = (
+              runner.replace("__REPO__", "${GITHUB_REPOSITORY}")
+                    .replace("__RESUME__", "${RESUME_DRIVE}")
+                    .replace("__EPOCHS__", "${EPOCHS}")
+                    .replace("__WH_EVERY__", "${WH_EVERY}")
+                    .replace("__WH_LATE__", "${WH_LATE}")
+          )
+          with open("/content/bg_runner.py", "w") as f:
+              f.write(textwrap.dedent(runner).lstrip("\n"))
+          for p in ("/content/DONE_OK", "/content/DONE_ERR", "/content/job.log"):
+              if os.path.exists(p):
+                  os.remove(p)
+          proc = subprocess.Popen(
+              ["nohup", "python3", "-u", "/content/bg_runner.py"],
+              stdout=open("/content/job.log", "w"),
+              stderr=subprocess.STDOUT,
+              start_new_session=True,
+          )
+          with open("/content/job.pid", "w") as pf:
+              pf.write(str(proc.pid))
+          print(f"BG_LAUNCHED PID={proc.pid}", flush=True)
           PYEOF
 
-          sleep 4
+          colab --auth=adc exec -s "$SESSION" --timeout 120 -f /tmp/launch_flow_v22.py
+
+          # WebSocket kopmalarina %100 dayanikli izleme dongusu (her 45 sn'de yeni loglari ceker)
           python3 - << 'WATCHEOF'
           import subprocess, sys, time
-          for attempt in range(1, 3):
-              print(f"=== colab exec deneme {attempt}/2 ===", flush=True)
-              p = subprocess.Popen(
-                  ["colab", "--auth=adc", "exec", "-s", "seslab-flow-v22", "--timeout", "2400", "-f", "/tmp/run_flow_v22.py"],
-                  stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, bufsize=1
+
+          seen_bytes = 0
+          consec_err = 0
+          while True:
+              time.sleep(45)
+              poll_code = (
+                  f"import os; "
+                  f"p='/content/job.log'; sz=os.path.getsize(p) if os.path.exists(p) else 0; "
+                  f"data=open(p,'rb').read()[{seen_bytes}:] if sz>{seen_bytes} else b''; "
+                  f"st='OK' if os.path.exists('/content/DONE_OK') else ('ERR' if os.path.exists('/content/DONE_ERR') else 'RUN'); "
+                  f"pid=int(open('/content/job.pid').read().strip()) if os.path.exists('/content/job.pid') else -1; "
+                  f"alive=os.path.exists(f'/proc/{{pid}}') if pid>0 else False; "
+                  f"print(f'__META__ {{sz}} {{st}} {{alive}}', flush=True); "
+                  f"print(data.decode('utf-8','replace'), end='', flush=True)"
               )
-              lost = False
-              for line in p.stdout:
-                  sys.stdout.write(line)
-                  sys.stdout.flush()
-                  if "Connection was lost" in line:
-                      lost = True
-                      p.kill()
-                      break
-              rc = p.wait()
-              if not lost and rc == 0:
-                  raise SystemExit(0)
-              if lost and attempt < 2:
-                  print("WebSocket koptu, 5 sn bekleyip tekrar baglaniliyor...", flush=True)
-                  time.sleep(5)
+              r = subprocess.run(
+                  ["colab", "--auth=adc", "exec", "-s", "seslab-flow-v22", "--timeout", "120", "-c", poll_code],
+                  capture_output=True, text=True
+              )
+              if r.returncode != 0:
+                  consec_err += 1
+                  print(f"[POLL UYARI {consec_err}/5] gecici baglanti hatasi, tekrar deneniyor...", flush=True)
+                  if consec_err >= 5:
+                      print(r.stdout[-500:], r.stderr[-500:], flush=True)
+                      raise SystemExit(1)
                   continue
-              raise SystemExit(1)
+              consec_err = 0
+              st, alive = "RUN", "True"
+              for line in r.stdout.splitlines():
+                  if line.startswith("__META__ "):
+                      parts = line.split()
+                      seen_bytes = int(parts[1])
+                      st = parts[2]
+                      alive = parts[3]
+                  else:
+                      print(line, flush=True)
+              if st == "OK":
+                  print("=== GECE EGITIMI BASARIYLA TAMAMLANDI ===", flush=True)
+                  raise SystemExit(0)
+              if st == "ERR" or alive == "False":
+                  print(f"=== EGITIM SONLANDI (st={st}, alive={alive}) ===", flush=True)
+                  raise SystemExit(1)
           WATCHEOF
 
-          colab --auth=adc download -s "$SESSION" /content/out_flow_v22.tar.gz ./out_bundle/out_flow_v22.tar.gz
-          tar -xzf ./out_bundle/out_flow_v22.tar.gz -C ./out_bundle/
+          colab --auth=adc download -s "$SESSION" /content/out_flow_v22_media.tar.gz ./out_bundle/out_flow_v22_media.tar.gz
+          tar -xzf ./out_bundle/out_flow_v22_media.tar.gz -C ./out_bundle/
           ls -la ./out_bundle/
 
           python3 - << 'PYEOF'
@@ -226,13 +319,7 @@ jobs:
           from gdrive_sync import GDriveClient
           gd = GDriveClient()
 
-          dst_tag = "step3-flow-bigvgan-v22-perceptual"
-          for fn in ("flow_mel_gen.pt", "mel100_vuv_judge.pt"):
-              mp_p = os.path.join("out_bundle", fn)
-              if os.path.isfile(mp_p):
-                  gd.upload_file(mp_p, f"Projeler/Seslab/models/{dst_tag}")
-                  print(f"Drive MODEL yuklendi ({dst_tag}): {fn}", flush=True)
-
+          dst_tag = "step3-flow-bigvgan-v22-perceptual-ep1650"
           for fn in sorted(os.listdir("out_bundle")):
               if fn.endswith((".wav", ".png", ".json")):
                   fp = os.path.join("out_bundle", fn)
@@ -240,30 +327,30 @@ jobs:
                   shutil.copy2(fp, os.path.join("results", fn))
           sum_p = "out_bundle/step3_flow_summary.json"
           if os.path.isfile(sum_p):
-              shutil.copy2(sum_p, "results/step3_flow_v22_perceptual_summary.json")
+              shutil.copy2(sum_p, "results/step3_flow_v22_perceptual_ep1650_summary.json")
           PYEOF
 
       - name: Ses ve grafik paketini Artifact olarak yukle
         if: always()
         uses: actions/upload-artifact@v4
         with:
-          name: step3-flow-v22-perceptual-results
+          name: step3-flow-v22-perceptual-ep1650-results
           path: |
             results/val_flow_bigvgan.wav
             results/val_bigvgan_oracle.wav
             results/val_orijinal.wav
             results/step3_flow_grafik.png
-            results/step3_flow_v22_perceptual_summary.json
+            results/step3_flow_v22_perceptual_ep1650_summary.json
           if-no-files-found: ignore
 
       - name: Ozeti repoya kaydet
         if: success()
         run: |
-          if [ -f results/step3_flow_v22_perceptual_summary.json ]; then
+          if [ -f results/step3_flow_v22_perceptual_ep1650_summary.json ]; then
             git config user.name "github-actions[bot]"
             git config user.email "github-actions[bot]@users.noreply.github.com"
-            git add results/step3_flow_v22_perceptual_summary.json
-            git commit -m "chore: Flow v2.2 Perceptual egitim ozeti" || true
+            git add results/step3_flow_v22_perceptual_ep1650_summary.json
+            git commit -m "chore: Flow v2.2 Perceptual Ep 1650 egitim ozeti" || true
             git pull --rebase || true
             git push || true
           fi
