@@ -13,16 +13,16 @@ on:
       surr_epochs:
         description: 'Whisper-Mel80 Vekil VTL epoch sayisi'
         required: false
-        default: '200'
+        default: '140'
       inv_epochs:
         description: 'TurkishTensorTractNet v2 epoch sayisi'
         required: false
-        default: '220'
+        default: '140'
 
 jobs:
   turkish-tensortract-v2-whisper:
     runs-on: ubuntu-latest
-    timeout-minutes: 48
+    timeout-minutes: 55
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
@@ -36,8 +36,8 @@ jobs:
           GDRIVE_CLIENT_SECRET: ${{ secrets.GDRIVE_CLIENT_SECRET }}
           GDRIVE_REFRESH_TOKEN: ${{ secrets.GDRIVE_REFRESH_TOKEN }}
           TARGET_GPU: ${{ github.event.inputs.gpu || 'L4' }}
-          SURR_EPOCHS: ${{ github.event.inputs.surr_epochs || '200' }}
-          INV_EPOCHS: ${{ github.event.inputs.inv_epochs || '220' }}
+          SURR_EPOCHS: ${{ github.event.inputs.surr_epochs || '140' }}
+          INV_EPOCHS: ${{ github.event.inputs.inv_epochs || '140' }}
         run: |
           pip install -q google-colab-cli
           mkdir -p out_bundle results /tmp/baseline_wavs
@@ -95,7 +95,7 @@ jobs:
           colab --auth=adc usage || true
 
           ALLOCATED_GPU=""
-          for G in "$TARGET_GPU" A100 L4 T4; do
+          for G in L4 T4; do
             if [ -n "$ALLOCATED_GPU" ]; then break; fi
             echo "=== GPU DENENIYOR: $G ==="
             if colab --auth=adc new -s "$SESSION" --gpu "$G"; then
