@@ -1,0 +1,100 @@
+{
+  "tag": "dataset-5h-v21",
+  "source_model": "TR-TT v2.1 (W3) + Real C++ VTL 2.4.2 (Geometric Glottis, antalia_opt.speaker)",
+  "total_clips": 602,
+  "num_parts": 10,
+  "total_size_mb": 720.1,
+  "val_clip_1064_verified": true,
+  "shards": [
+    {
+      "shard_idx": 0,
+      "num_shards": 10,
+      "expected": 61,
+      "ok": 61,
+      "errors": [],
+      "tar_mb": 72.2,
+      "elapsed_min": 7.45
+    },
+    {
+      "shard_idx": 1,
+      "num_shards": 10,
+      "expected": 61,
+      "ok": 61,
+      "errors": [],
+      "tar_mb": 74.3,
+      "elapsed_min": 9.37
+    },
+    {
+      "shard_idx": 2,
+      "num_shards": 10,
+      "expected": 60,
+      "ok": 60,
+      "errors": [],
+      "tar_mb": 70.94,
+      "elapsed_min": 9.69
+    },
+    {
+      "shard_idx": 3,
+      "num_shards": 10,
+      "expected": 60,
+      "ok": 60,
+      "errors": [],
+      "tar_mb": 71.56,
+      "elapsed_min": 12.56
+    },
+    {
+      "shard_idx": 4,
+      "num_shards": 10,
+      "expected": 60,
+      "ok": 60,
+      "errors": [],
+      "tar_mb": 75.55,
+      "elapsed_min": 13.52
+    },
+    {
+      "shard_idx": 5,
+      "num_shards": 10,
+      "expected": 60,
+      "ok": 60,
+      "errors": [],
+      "tar_mb": 67.88,
+      "elapsed_min": 9.14
+    },
+    {
+      "shard_idx": 6,
+      "num_shards": 10,
+      "expected": 60,
+      "ok": 60,
+      "errors": [],
+      "tar_mb": 70.17,
+      "elapsed_min": 8.64
+    },
+    {
+      "shard_idx": 7,
+      "num_shards": 10,
+      "expected": 60,
+      "ok": 60,
+      "errors": [],
+      "tar_mb": 72.68,
+      "elapsed_min": 7.43
+    },
+    {
+      "shard_idx": 8,
+      "num_shards": 10,
+      "expected": 60,
+      "ok": 60,
+      "errors": [],
+      "tar_mb": 73.56,
+      "elapsed_min": 13.09
+    },
+    {
+      "shard_idx": 9,
+      "num_shards": 10,
+      "expected": 60,
+      "ok": 60,
+      "errors": [],
+      "tar_mb": 71.26,
+      "elapsed_min": 7.21
+    }
+  ]
+}
