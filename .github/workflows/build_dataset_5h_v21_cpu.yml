@@ -26,7 +26,7 @@ jobs:
           GDRIVE_REFRESH_TOKEN: ${{ secrets.GDRIVE_REFRESH_TOKEN }}
         run: |
           pip install -q torch --index-url https://download.pytorch.org/whl/cpu
-          pip install -q vocaltractlab-cython librosa scipy soundfile pyworld transformers
+          pip install -q vocaltractlab-cython librosa scipy soundfile pyworld transformers matplotlib
           mkdir -p /tmp/models /tmp/shard_out
           python3 - << 'PYEOF'
           import sys
