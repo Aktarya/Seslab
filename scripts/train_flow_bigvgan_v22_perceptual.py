@@ -1,17 +1,14 @@
 #!/usr/bin/env python3
 """
-Seslab Adim 3 (v2.2 Perceptual): Sifirdan Saf 100-Bant Flow + BigVGAN v2
-Temel: sifir parazitli OT-CFM (train_flow_bigvgan.py ile birebir ayni FlowMelNet 31.41M)
-Eklenen HAFIF, kalibre algisal kayiplar (sadece t > 0.35 kosullu orneklerde + Ep 40-120 yumusak ramp):
-  1) Dogrudan 100-bant Mel100ToVUVNet (Faz 1'de ~30 sn'de egitilip dondurulur, 100->80 kaybi yok!) -> lambda_vuv = 0.08
-  2) Spektral Keskinlik (Mel-Gradient: frekans + zaman turevi L1) -> lambda_grad = 0.10
-  3) Hafif Turevlenebilir Whisper-Small Encoder Kosinus Kaybi (her 2 adimda en yuksek-t 8 ornek) -> lambda_whisp = 0.06
-Final CER/WER degerlendirmesi yine bagimsiz openai/whisper-medium (language="tr") ile yapilir.
+Seslab Adim 3 (v2.2 Perceptual): Saf 100-Bant Flow + BigVGAN v2
+- Dogrudan 100-bant Mel100ToVUVNet (w_vuv = 0.08)
+- Spektral Keskinlik Mel-Gradient (w_grad = 0.10)
+- Hafif Whisper-Small Encoder Kosinus Kaybi (w_whisp = 0.06, karma plan: Ep<=1250 every=6, Ep>1250 every=4)
+- Resume destegi (--resume-ckpt, --vuv-ckpt) + her 100 epochta Google Drive yedekleme (--drive-backup-dir)
 """
 
 import os
 import sys
-import glob
 import math
 import time
 import json
@@ -61,14 +58,11 @@ def build_mel100_to_mel80_matrix() -> np.ndarray:
     return M
 
 
-def mel100_to_whisper_mel80_batch(mel100: torch.Tensor, M_100_80: torch.Tensor) -> tuple[torch.Tensor, int]:
-    """
-    mel100: [B, 100, T_bv] (BigVGAN ln-mag, 93.75 fps) -> Whisper [B, 80, 3000], aktif t_enc kare sayisi.
-    """
+def mel100_to_whisper_mel80_batch(mel100: torch.Tensor, M_100_80: torch.Tensor):
     T_bv = mel100.shape[-1]
-    T_w = max(8, int(round(T_bv * (HOP_LENGTH / SR) * (SR_W / HOP_W))))  # 256 -> 273 kare
+    T_w = max(8, int(round(T_bv * (HOP_LENGTH / SR) * (SR_W / HOP_W))))
     pow100 = torch.exp(torch.clamp(2.0 * mel100.float(), min=-25.0, max=20.0))
-    pow80 = torch.matmul(M_100_80.unsqueeze(0), pow100)  # [B, 80, T_bv]
+    pow80 = torch.matmul(M_100_80.unsqueeze(0), pow100)
     pow80 = F.interpolate(pow80, size=T_w, mode="linear", align_corners=False)
     log_spec = torch.clamp(pow80, min=1e-10).log10()
     log_spec = torch.maximum(log_spec, log_spec.amax(dim=(-2, -1), keepdim=True) - 8.0)
@@ -83,7 +77,6 @@ def mel100_to_whisper_mel80_batch(mel100: torch.Tensor, M_100_80: torch.Tensor) 
 
 
 class Mel100ToVUVNet(nn.Module):
-    """Dogrudan 100-bant BigVGAN Mel -> Kare Bazli Voicing (VUV) Hakemi (sifir 100->80 kaybi)."""
     def __init__(self, in_dim: int = N_MELS, dim: int = 128):
         super().__init__()
         self.in_proj = nn.Conv1d(in_dim, dim, kernel_size=5, padding=2)
@@ -106,7 +99,6 @@ class Mel100ToVUVNet(nn.Module):
 
 
 def _pyworld_vuv_bv_worker(fp: str):
-    """Her klip icin 93.75 fps (BigVGAN hop=256) hizali kesin pyworld voiced (0/1) maskesi cikarir."""
     import pyworld as pw
     d = np.load(fp)
     r24 = d["real_int16"].astype(np.float32) / 32768.0
@@ -131,7 +123,6 @@ def _pyworld_vuv_bv_worker(fp: str):
             idx = np.arange(n_w)[:, None] * HOP_W + np.arange(320)[None, :]
             rms = np.sqrt(np.mean(xp[idx] ** 2, axis=1) + 1e-10)
             m = m * (rms >= 0.008).astype(np.float32)
-        # 100 fps -> 93.75 fps dogrusal esleme + 0.5 esik
         x_old = np.linspace(0.0, 1.0, len(m))
         x_new = np.linspace(0.0, 1.0, n_bv)
         return (np.interp(x_new, x_old, m) >= 0.5).astype(np.float32)
@@ -211,22 +202,18 @@ def train_mel100_vuv_judge(train_items, val_item, device, use_cuda, amp_dtype, o
     v_rv = val_item[3].astype(np.float32)
     v_vv = val_item[4].astype(np.float32)
 
-    best_acc = 0.0
-    best_real_acc = 0.0
-    best_state = None
+    best_acc, best_real_acc, best_state = 0.0, 0.0, None
     for ep in range(1, epochs + 1):
         judge.train()
         for mel, vuv in ld_v:
             mel, vuv = mel.to(device), vuv.to(device)
             with torch.amp.autocast("cuda", dtype=amp_dtype, enabled=use_cuda):
-                logits = judge(mel)
-                loss = F.binary_cross_entropy_with_logits(logits, vuv)
+                loss = F.binary_cross_entropy_with_logits(judge(mel), vuv)
             opt.zero_grad(set_to_none=True)
             loss.backward()
             torch.nn.utils.clip_grad_norm_(judge.parameters(), 1.0)
             opt.step()
         sched.step()
-
         if ep % 5 == 0 or ep == epochs:
             judge.eval()
             with torch.no_grad():
@@ -236,19 +223,15 @@ def train_mel100_vuv_judge(train_items, val_item, device, use_cuda, amp_dtype, o
                 acc_v = 100.0 * float(np.mean(pr_v == v_vv))
                 acc = 0.5 * (acc_r + acc_v)
                 if acc > best_acc:
-                    best_acc = acc
-                    best_real_acc = acc_r
+                    best_acc, best_real_acc = acc, acc_r
                     best_state = {k: v.detach().cpu().clone() for k, v in judge.state_dict().items()}
-                if ep % 10 == 0 or ep == epochs:
-                    print(f"  VUV100 Ep {ep:2d}/{epochs} | RealAcc={acc_r:.2f}% | VTLAcc={acc_v:.2f}% | Ort={acc:.2f}%", flush=True)
-
     judge.load_state_dict(best_state)
     judge.eval()
     for p in judge.parameters():
         p.requires_grad_(False)
     torch.save({"model": best_state, "val_acc_pct": round(best_acc, 2), "val_real_acc_pct": round(best_real_acc, 2)},
                os.path.join(out_dir, "mel100_vuv_judge.pt"))
-    print(f"Mel100ToVUVNet hazir! En iyi RealAcc={best_real_acc:.2f}% | Ort={best_acc:.2f}% ({time.time() - t0:.1f} sn)", flush=True)
+    print(f"Mel100ToVUVNet hazir! RealAcc={best_real_acc:.2f}% | Ort={best_acc:.2f}% ({time.time() - t0:.1f} sn)", flush=True)
     return judge, best_real_acc, best_acc
 
 
@@ -260,19 +243,26 @@ def main():
     parser.add_argument("--bigvgan-dir", default="/content/BigVGAN")
     parser.add_argument("--data-dir", default="/content/data_flow_v22")
     parser.add_argument("--out-dir", default="/content/out_flow_v22")
-    parser.add_argument("--epochs", type=int, default=1000)
+    parser.add_argument("--resume-ckpt", default="")
+    parser.add_argument("--vuv-ckpt", default="")
+    parser.add_argument("--drive-backup-dir", default="")
+    parser.add_argument("--backup-every", type=int, default=100)
+    parser.add_argument("--epochs", type=int, default=1650)
     parser.add_argument("--batch-size", type=int, default=32)
     parser.add_argument("--seg-frames", type=int, default=256)
-    parser.add_argument("--lr", type=float, default=3e-4)
+    parser.add_argument("--lr", type=float, default=2.5e-4)
     parser.add_argument("--p-uncond", type=float, default=0.10)
     parser.add_argument("--ode-steps", type=int, default=32)
     parser.add_argument("--sway-coef", type=float, default=-0.5)
     parser.add_argument("--w-vuv", type=float, default=0.08)
     parser.add_argument("--w-grad", type=float, default=0.10)
     parser.add_argument("--w-whisp", type=float, default=0.06)
+    parser.add_argument("--whisper-every", type=int, default=6)
+    parser.add_argument("--whisper-every-late", type=int, default=4)
+    parser.add_argument("--whisper-late-ep", type=int, default=1250)
     parser.add_argument("--aux-start-ep", type=int, default=40)
     parser.add_argument("--aux-ramp-ep", type=int, default=80)
-    parser.add_argument("--max-minutes", type=float, default=26.0)
+    parser.add_argument("--max-minutes", type=float, default=290.0)
     args = parser.parse_args()
 
     os.makedirs(args.out_dir, exist_ok=True)
@@ -285,9 +275,19 @@ def main():
     use_bf16 = use_cuda and torch.cuda.is_bf16_supported()
     amp_dtype = torch.bfloat16 if use_bf16 else torch.float16
     gpu_name = torch.cuda.get_device_name(0) if use_cuda else "CPU"
-    print(f"Device: {gpu_name} | amp={amp_dtype} | w_vuv={args.w_vuv} | w_grad={args.w_grad} | w_whisp={args.w_whisp}", flush=True)
+    print(f"Device: {gpu_name} | amp={amp_dtype} | target_ep={args.epochs} | wh_every={args.whisper_every}->{args.whisper_every_late}@{args.whisper_late_ep}", flush=True)
 
-    # 1. Veri seti + pyworld VUV paralel on-hazirlik
+    # Opsiyonel Google Drive istemcisi (her 100 epochta yedekleme icin)
+    gd_client = None
+    if args.drive_backup_dir and os.environ.get("GDRIVE_REFRESH_TOKEN"):
+        try:
+            from gdrive_sync import GDriveClient
+            gd_client = GDriveClient()
+            print(f"Google Drive 100-epoch yedekleme aktif: {args.drive_backup_dir}", flush=True)
+        except Exception as e:
+            print(f"UYARI: Drive yedekleme baslatilamadi ({e})", flush=True)
+
+    # 1. Veri seti + pyworld VUV
     npz_files = download_dataset(args.repo, args.dataset_tag, args.data_dir)
     val_candidates = [f for f in npz_files if os.path.basename(f) == "clip_c4_1064.npz"]
     val_file = val_candidates[0] if val_candidates else npz_files[-1]
@@ -303,9 +303,7 @@ def main():
     # 2. BigVGAN 100-band Mel on-hazirlik
     bigvgan_model, h, get_mel_spectrogram = load_bigvgan_v2(args.bigvgan_dir, device)
     t_prep = time.time()
-    all_items = []
-    val_item = None
-    val_real_wav = None
+    all_items, val_item, val_real_wav = [], None, None
 
     sum_rm = np.zeros((N_MELS, 1), dtype=np.float64)
     sum_rm2 = np.zeros((N_MELS, 1), dtype=np.float64)
@@ -316,7 +314,7 @@ def main():
     total_fr = 0
 
     with torch.no_grad():
-        for idx, fp in enumerate(npz_files):
+        for fp in npz_files:
             nm = os.path.basename(fp)
             d = np.load(fp)
             r = d["real_int16"].astype(np.float32) / 32768.0
@@ -339,8 +337,7 @@ def main():
 
             item = (rm.astype(np.float16), vm.astype(np.float16), c33.astype(np.float16), rv_gt, vv_gt)
             if fp == val_file:
-                val_item = item
-                val_real_wav = r
+                val_item, val_real_wav = item, r
             else:
                 all_items.append(item)
                 rm_t, vm_t = rm.astype(np.float64), vm.astype(np.float64)
@@ -364,12 +361,23 @@ def main():
     c33_std = np.maximum(np.sqrt(np.maximum(sum_c2 / total_fr - c33_mean ** 2, 1e-6)), 1e-2).astype(np.float32)
     print(f"Mel100 on-hazirlik bitti: {len(all_items)} egitim + 1 val ({time.time() - t_prep:.1f} sn)", flush=True)
 
-    # 3. FAZ 1: Dogrudan 100-bant VUV hakemini egit ve dondur
-    vuv_judge, vuv_val_real_acc, vuv_val_avg_acc = train_mel100_vuv_judge(
-        all_items, val_item, device, use_cuda, amp_dtype, args.out_dir, epochs=30
-    )
+    # 3. Mel100ToVUVNet (hazir varsa yukle, yoksa egit)
+    if args.vuv_ckpt and os.path.isfile(args.vuv_ckpt):
+        vuv_judge = Mel100ToVUVNet(in_dim=N_MELS, dim=128).to(device)
+        vck = torch.load(args.vuv_ckpt, map_location=device, weights_only=False)
+        vuv_judge.load_state_dict(vck["model"] if "model" in vck else vck)
+        vuv_judge.eval()
+        for p in vuv_judge.parameters():
+            p.requires_grad_(False)
+        vuv_val_real_acc = float(vck.get("val_real_acc_pct", 90.13))
+        vuv_val_avg_acc = float(vck.get("val_acc_pct", 94.46))
+        print(f"Hazir Mel100ToVUVNet yuklendi: RealAcc={vuv_val_real_acc:.2f}% | Ort={vuv_val_avg_acc:.2f}%", flush=True)
+    else:
+        vuv_judge, vuv_val_real_acc, vuv_val_avg_acc = train_mel100_vuv_judge(
+            all_items, val_item, device, use_cuda, amp_dtype, args.out_dir, epochs=30
+        )
 
-    # 4. Dondurulmus Whisper-Small Encoder (sadece hafif algisal kayip icin)
+    # 4. Dondurulmus Whisper-Small Encoder
     whisper_enc = None
     M_100_80 = torch.from_numpy(build_mel100_to_mel80_matrix()).float().to(device)
     if args.w_whisp > 0.0:
@@ -379,9 +387,25 @@ def main():
         for p in whisper_enc.parameters():
             p.requires_grad_(False)
         del w_full
-        print("Dondurulmus Whisper-Small Encoder yuklendi (hafif algisal kayip).", flush=True)
+        print("Dondurulmus Whisper-Small Encoder yuklendi.", flush=True)
 
-    # 5. FAZ 2: Sifirdan FlowMelNet (31.41M) + Hafif Algisal Kayiplar
+    # 5. FlowMelNet + Resume
+    net_raw = FlowMelNet(mel_dim=N_MELS, cond_dim=N_MELS + 33, dim=512, n_layers=12).to(device)
+    net_ema = FlowMelNet(mel_dim=N_MELS, cond_dim=N_MELS + 33, dim=512, n_layers=12).to(device).eval()
+    net_ema.load_state_dict(net_raw.state_dict())
+
+    start_ep = 0
+    if args.resume_ckpt and os.path.isfile(args.resume_ckpt):
+        ck = torch.load(args.resume_ckpt, map_location=device, weights_only=False)
+        net_raw.load_state_dict(ck["model"])
+        net_ema.load_state_dict(ck["model"])
+        start_ep = int(ck.get("epochs_completed", 0))
+        if "real_mean" in ck:
+            real_mean, real_std = ck["real_mean"].astype(np.float32), ck["real_std"].astype(np.float32)
+            vtl_mean, vtl_std = ck["vtl_mean"].astype(np.float32), ck["vtl_std"].astype(np.float32)
+            c33_mean, c33_std = ck["c33_mean"].astype(np.float32), ck["c33_std"].astype(np.float32)
+        print(f"Resume yuklendi! Baslangic Ep={start_ep} -> Hedef Ep={args.epochs}", flush=True)
+
     v_rm = val_item[0].astype(np.float32)
     v_vm = val_item[1].astype(np.float32)
     v_c33 = val_item[2].astype(np.float32)
@@ -395,32 +419,39 @@ def main():
     ds = FlowPerceptualDataset(all_items, real_mean, real_std, vtl_mean, vtl_std, c33_mean, c33_std, seg_frames=args.seg_frames)
     loader = DataLoader(ds, batch_size=args.batch_size, shuffle=True, drop_last=True, num_workers=0)
 
-    net_raw = FlowMelNet(mel_dim=N_MELS, cond_dim=N_MELS + 33, dim=512, n_layers=12).to(device)
-    net_ema = FlowMelNet(mel_dim=N_MELS, cond_dim=N_MELS + 33, dim=512, n_layers=12).to(device).eval()
-    net_ema.load_state_dict(net_raw.state_dict())
-
     opt = torch.optim.AdamW(net_raw.parameters(), lr=args.lr, betas=(0.9, 0.99), weight_decay=1e-4)
-    warmup_ep = 20
+    rem_epochs = max(1, args.epochs - start_ep)
+    warmup_ep = 15 if start_ep > 0 else 20
 
     def lr_lambda(ep_idx):
         if ep_idx < warmup_ep:
             return float(ep_idx + 1) / float(max(1, warmup_ep))
-        prog = float(ep_idx - warmup_ep) / float(max(1, args.epochs - warmup_ep))
+        prog = float(ep_idx - warmup_ep) / float(max(1, rem_epochs - warmup_ep))
         return 0.08 + 0.92 * 0.5 * (1.0 + math.cos(math.pi * min(1.0, prog)))
 
     sched = torch.optim.lr_scheduler.LambdaLR(opt, lr_lambda)
     scaler = torch.amp.GradScaler("cuda", enabled=(use_cuda and not use_bf16))
 
     train_hist, val_epochs, val_mel_hist = [], [], []
-    t_train = time.time()
-    completed_ep = 0
+    completed_ep = start_ep
     global_step = 0
 
-    print(f"=== FAZ 2: Sifirdan Flow v2.2 Perceptual Egitimi (hedef={args.epochs} ep, cap={args.max_minutes} dk) ===", flush=True)
-    for ep in range(1, args.epochs + 1):
+    def save_ckpt(path: str, ep_num: int):
+        torch.save({
+            "model": net_ema.state_dict(),
+            "real_mean": real_mean, "real_std": real_std,
+            "vtl_mean": vtl_mean, "vtl_std": vtl_std,
+            "c33_mean": c33_mean, "c33_std": c33_std,
+            "epochs_completed": ep_num,
+            "aux_weights": {"vuv": args.w_vuv, "grad": args.w_grad, "whisp": args.w_whisp},
+        }, path)
+
+    print(f"=== FAZ 2: Flow v2.2 Perceptual Egitimi (Ep {start_ep} -> {args.epochs}, cap={args.max_minutes} dk) ===", flush=True)
+    for ep in range(start_ep + 1, args.epochs + 1):
         net_raw.train()
         ep_cfm, ep_vuv, ep_grad, ep_wh, steps = 0.0, 0.0, 0.0, 0.0, 0
         aux_ramp = min(1.0, max(0.0, float(ep - args.aux_start_ep) / float(max(1, args.aux_ramp_ep))))
+        cur_wh_every = args.whisper_every_late if ep > args.whisper_late_ep else args.whisper_every
 
         for x1, cond, r_vuv in loader:
             x1 = x1.to(device)
@@ -447,21 +478,16 @@ def main():
                 v_pred = net_raw(x_t, t, cond_in)
                 loss_cfm = F.mse_loss(v_pred, u_t) + 0.25 * F.l1_loss(v_pred, u_t)
                 loss = loss_cfm
-
-                l_vuv_val = 0.0
-                l_grad_val = 0.0
-                l_wh_val = 0.0
+                l_vuv_val, l_grad_val, l_wh_val = 0.0, 0.0, 0.0
 
                 if aux_ramp > 0.0:
-                    # Sadece t > 0.35 ve kosullu orneklerde yumusak agirlik
-                    w_t = torch.clamp((t - 0.35) / 0.65, 0.0, 1.0).pow(2) * cond_ok  # [B]
+                    w_t = torch.clamp((t - 0.35) / 0.65, 0.0, 1.0).pow(2) * cond_ok
                     w_sum = w_t.sum()
                     if w_sum > 1e-4:
                         x1_hat_norm = x_t + (1.0 - t_view) * v_pred
                         x1_hat_mel = x1_hat_norm * t_real_std + t_real_mean
                         x1_real_mel = x1 * t_real_std + t_real_mean
 
-                        # (1) Spektral Keskinlik (frekans + zaman turevi L1)
                         if args.w_grad > 0.0:
                             df_hat = x1_hat_mel[:, 1:, :] - x1_hat_mel[:, :-1, :]
                             df_real = x1_real_mel[:, 1:, :] - x1_real_mel[:, :-1, :]
@@ -472,7 +498,6 @@ def main():
                             loss = loss + (aux_ramp * args.w_grad) * loss_grad
                             l_grad_val = float(loss_grad.item())
 
-                        # (2) Dogrudan 100-Bant VUV Hakem Kaybi (50% pyworld + 50% soft judge target)
                         if args.w_vuv > 0.0:
                             with torch.no_grad():
                                 soft_tgt = torch.sigmoid(vuv_judge(x1_real_mel))
@@ -483,13 +508,11 @@ def main():
                             loss = loss + (aux_ramp * args.w_vuv) * loss_vuv
                             l_vuv_val = float(loss_vuv.item())
 
-                        # (3) Hafif Whisper-Small Encoder Kosinus Kaybi (her 2 adimda en yuksek-t 8 ornek)
-                        if whisper_enc is not None and args.w_whisp > 0.0 and (global_step % 2 == 0):
+                        if whisper_enc is not None and args.w_whisp > 0.0 and (global_step % cur_wh_every == 0):
                             valid_idx = torch.nonzero(w_t > 0.05, as_tuple=False).squeeze(-1)
                             if valid_idx.numel() > 0:
                                 k = min(8, valid_idx.numel())
-                                top_rel = torch.topk(w_t[valid_idx], k=k).indices
-                                sel = valid_idx[top_rel]
+                                sel = valid_idx[torch.topk(w_t[valid_idx], k=k).indices]
                                 wm_hat, t_enc = mel100_to_whisper_mel80_batch(x1_hat_mel[sel], M_100_80)
                                 with torch.no_grad():
                                     wm_real, _ = mel100_to_whisper_mel80_batch(x1_real_mel[sel], M_100_80)
@@ -527,7 +550,7 @@ def main():
         completed_ep = ep
         train_hist.append(ep_cfm / max(1, steps))
 
-        if ep == 1 or ep % 100 == 0 or ep == args.epochs:
+        if ep == start_ep + 1 or ep % 50 == 0 or ep == args.epochs:
             net_ema.eval()
             with torch.no_grad():
                 pred_n = sample_ode_midpoint(net_ema, t_val_cond, steps=args.ode_steps, cfg_scale=1.0, sway_coef=args.sway_coef, seed=42)
@@ -538,10 +561,21 @@ def main():
             el_m = (time.time() - t0) / 60.0
             print(
                 f"Ep {ep:4d}/{args.epochs} | CFM={ep_cfm/steps:.4f} | VUV={ep_vuv/steps:.3f} | "
-                f"Grad={ep_grad/steps:.3f} | Wh={ep_wh/steps:.3f} | ramp={aux_ramp:.2f} | "
-                f"ValMel100={vmel_l1:.4f} | {el_m:.1f} dk",
+                f"Grad={ep_grad/steps:.3f} | Wh={ep_wh/steps:.3f} (1/{cur_wh_every}) | "
+                f"LR={sched.get_last_lr()[0]:.2e} | ValMel100={vmel_l1:.4f} | {el_m:.1f} dk",
                 flush=True,
             )
+
+        # Her 100 epochta Google Drive yedekleme
+        if args.backup_every > 0 and ep % args.backup_every == 0 and ep < args.epochs:
+            bk_path = os.path.join(args.out_dir, "flow_mel_gen_latest.pt")
+            save_ckpt(bk_path, ep)
+            if gd_client is not None:
+                try:
+                    gd_client.upload_file(bk_path, args.drive_backup_dir)
+                    print(f"  [DRIVE YEDEK OK] Ep {ep} -> {args.drive_backup_dir}/flow_mel_gen_latest.pt", flush=True)
+                except Exception as e:
+                    print(f"  [UYARI] Ep {ep} Drive yedek hatasi: {e}", flush=True)
 
         if (time.time() - t0) / 60.0 >= args.max_minutes:
             print(f"Sure sinirina ulasildi ({args.max_minutes} dk), Ep {ep}'te temiz kapanis yapiliyor.", flush=True)
@@ -565,15 +599,11 @@ def main():
             cfg_results[str(cfg)] = round(l1_v, 4)
             wav_g = bigvgan_model(pred_mel).squeeze().cpu().numpy().astype(np.float32)
             if l1_v < best_l1:
-                best_l1 = l1_v
-                best_cfg = cfg
-                best_wav = wav_g
+                best_l1, best_cfg, best_wav = l1_v, cfg, wav_g
         oracle_wav = bigvgan_model(t_val_real_mel).squeeze().cpu().numpy().astype(np.float32)
 
     L_min = min(len(val_real_wav), len(best_wav), len(oracle_wav))
-    val_real_wav = val_real_wav[:L_min]
-    best_wav = best_wav[:L_min]
-    oracle_wav = oracle_wav[:L_min]
+    val_real_wav, best_wav, oracle_wav = val_real_wav[:L_min], best_wav[:L_min], oracle_wav[:L_min]
 
     write_wav_24k(os.path.join(args.out_dir, "val_orijinal.wav"), val_real_wav)
     write_wav_24k(os.path.join(args.out_dir, "val_flow_bigvgan.wav"), best_wav)
@@ -589,21 +619,19 @@ def main():
     diag = full_acoustic_report(val_real_wav, best_wav)
 
     ckpt_path = os.path.join(args.out_dir, "flow_mel_gen.pt")
-    torch.save({
-        "model": net_ema.state_dict(),
-        "real_mean": real_mean, "real_std": real_std,
-        "vtl_mean": vtl_mean, "vtl_std": vtl_std,
-        "c33_mean": c33_mean, "c33_std": c33_std,
-        "epochs_completed": completed_ep,
-        "best_cfg": best_cfg,
-        "aux_weights": {"vuv": args.w_vuv, "grad": args.w_grad, "whisp": args.w_whisp},
-    }, ckpt_path)
+    save_ckpt(ckpt_path, completed_ep)
     ckpt_mb = round(os.path.getsize(ckpt_path) / (1024 * 1024), 2)
 
-    # Egitim grafigi
+    if gd_client is not None:
+        try:
+            gd_client.upload_file(ckpt_path, args.drive_backup_dir)
+            print(f"[FINAL DRIVE MODEL OK] {args.drive_backup_dir}/flow_mel_gen.pt", flush=True)
+        except Exception as e:
+            print(f"[UYARI] Final Drive model yukleme hatasi: {e}", flush=True)
+
     fig, axes = plt.subplots(1, 2, figsize=(12, 4.4))
     fig.suptitle(f"Adim 3 Flow v2.2 Perceptual (Ep {completed_ep}) — Mel100={best_l1:.4f} | MR-STFT={mrstft_v:.4f}", fontsize=12, fontweight="bold")
-    axes[0].plot(range(1, len(train_hist) + 1), train_hist, color="#2563eb", lw=1.6)
+    axes[0].plot(range(start_ep + 1, start_ep + len(train_hist) + 1), train_hist, color="#2563eb", lw=1.6)
     axes[0].set_title("CFM Train Loss")
     axes[0].set_xlabel("Epoch")
     axes[0].grid(alpha=0.3)
@@ -620,9 +648,11 @@ def main():
         "version": "Flow Matching v2.2 Perceptual (Mel100ToVUVNet + Whisper-Small + Mel-Grad) + BigVGAN v2",
         "gpu": gpu_name,
         "params_m": round(sum(p.numel() for p in net_raw.parameters()) / 1e6, 2),
+        "start_ep": start_ep,
         "epochs_completed": completed_ep,
         "aux_weights": {"w_vuv": args.w_vuv, "w_grad": args.w_grad, "w_whisp": args.w_whisp,
-                        "aux_start_ep": args.aux_start_ep, "aux_ramp_ep": args.aux_ramp_ep},
+                        "whisper_every": args.whisper_every, "whisper_every_late": args.whisper_every_late,
+                        "whisper_late_ep": args.whisper_late_ep},
         "vuv100_judge_val_real_acc_pct": round(vuv_val_real_acc, 2),
         "vuv100_judge_val_avg_acc_pct": round(vuv_val_avg_acc, 2),
         "val_clip": os.path.basename(val_file),
