@@ -1,0 +1,204 @@
+name: Adim 3 (v3) - TR-TT v2.1 -> OT-CFM Flow + BigVGAN v2 (Colab L4->T4)
+
+permissions:
+  contents: write
+
+on:
+  workflow_dispatch:
+    inputs:
+      epochs:
+        description: 'Flow Matching epoch sayisi'
+        required: false
+        default: '1200'
+
+jobs:
+  step3-flow-v3-bigvgan:
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Colab CLI (L4->T4) uzerinde Adim 3 Flow v3 + BigVGAN v2 Egit ve Test Et
+        env:
+          COLAB_REFRESH_TOKEN: ${{ secrets.COLAB_REFRESH_TOKEN }}
+          GITHUB_REPOSITORY: ${{ github.repository }}
+          GDRIVE_CLIENT_ID: ${{ secrets.GDRIVE_CLIENT_ID }}
+          GDRIVE_CLIENT_SECRET: ${{ secrets.GDRIVE_CLIENT_SECRET }}
+          GDRIVE_REFRESH_TOKEN: ${{ secrets.GDRIVE_REFRESH_TOKEN }}
+          EPOCHS: ${{ github.event.inputs.epochs || '1200' }}
+        run: |
+          pip install -q google-colab-cli
+          mkdir -p out_bundle results /tmp/flow_v3_in
+
+          echo "=== DRIVE'DAN VEKIL VTL + TR-TT v2.1 (W3) MODELI + W3 SESI INDIRILIYOR ==="
+          python3 - << 'PYEOF'
+          import os, sys
+          sys.path.insert(0, "scripts")
+          from gdrive_sync import GDriveClient
+          gd = GDriveClient()
+          gd.download_file("Projeler/Seslab/models/vtl-surrogate-whisper80", "vtl_surrogate_whisper80.pt", "/tmp/flow_v3_in/vtl_surrogate_whisper80.pt")
+          gd.download_file("Projeler/Seslab/models/turkish-tensortract-v2-1", "turkish_tensortract_v2_1_clean_sil.pt", "/tmp/flow_v3_in/turkish_tensortract_v2_1_clean_sil.pt")
+          try:
+              gd.download_file("Projeler/Seslab/audio/turkish-tensortract-v2-1", "vtl_W3_v2_1_clean_sil.wav", "/tmp/flow_v3_in/vtl_W3_v2_1_clean_sil.wav")
+              print("Indirildi: vtl_W3_v2_1_clean_sil.wav", flush=True)
+          except Exception as e:
+              print(f"W3 wav atlandi: {e}", flush=True)
+          PYEOF
+
+          python3 - << 'EOF'
+          import json, os
+          tok = os.environ["COLAB_REFRESH_TOKEN"].strip()
+          adc = {
+              "type": "authorized_user",
+              "client_id": "764086051850-6qr4p6gpi6hn506pt8ejuq83di341hur.apps.googleusercontent.com",
+              "client_secret": "d-FL95Q19q7MQmFpd7hHD0Ty",
+              "refresh_token": tok,
+          }
+          with open("/tmp/colab_adc.json", "w") as f:
+              json.dump(adc, f)
+          os.chmod("/tmp/colab_adc.json", 0o600)
+          EOF
+
+          export GOOGLE_APPLICATION_CREDENTIALS=/tmp/colab_adc.json
+          SESSION="seslab-flow-v3"
+
+          cleanup() {
+            echo "=== COLAB VM KAPATILIYOR ==="
+            colab --auth=adc stop -s "$SESSION" || true
+            echo "=== BITIS KREDI DURUMU ==="
+            colab --auth=adc usage || true
+          }
+          trap cleanup EXIT
+
+          echo "=== BASLANGIC KREDI DURUMU ==="
+          colab --auth=adc usage || true
+
+          ALLOCATED_GPU=""
+          for G in L4 T4; do
+            if [ -n "$ALLOCATED_GPU" ]; then break; fi
+            echo "=== GPU DENENIYOR: $G ==="
+            if colab --auth=adc new -s "$SESSION" --gpu "$G"; then
+              ALLOCATED_GPU="$G"
+              echo "=== SECILEN GPU: $ALLOCATED_GPU ==="
+            else
+              echo "UYARI: $G su an dolu, siradaki GPU deneniyor..."
+              colab --auth=adc stop -s "$SESSION" >/dev/null 2>&1 || true
+            fi
+          done
+          if [ -z "$ALLOCATED_GPU" ]; then
+            echo "HATA: L4 ve T4 ayrilamadi!"
+            exit 1
+          fi
+
+          colab --auth=adc upload -s "$SESSION" /tmp/flow_v3_in/vtl_surrogate_whisper80.pt /content/vtl_surrogate_whisper80.pt
+          colab --auth=adc upload -s "$SESSION" /tmp/flow_v3_in/turkish_tensortract_v2_1_clean_sil.pt /content/turkish_tensortract_v2_1_clean_sil.pt
+          if [ -f /tmp/flow_v3_in/vtl_W3_v2_1_clean_sil.wav ]; then
+            colab --auth=adc upload -s "$SESSION" /tmp/flow_v3_in/vtl_W3_v2_1_clean_sil.wav /content/vtl_W3_v2_1_clean_sil.wav
+          fi
+
+          cat << PYEOF > /tmp/run_flow_v3.py
+          import os, subprocess, sys, time
+          t0 = time.time()
+          def run(cmd):
+              print(">>>", cmd, flush=True)
+              p = subprocess.Popen(cmd, shell=True, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, bufsize=1)
+              for line in p.stdout:
+                  sys.stdout.write(line)
+                  sys.stdout.flush()
+              rc = p.wait()
+              if rc != 0:
+                  raise RuntimeError(f"Hata ({rc}): {cmd}")
+
+          os.chdir("/content")
+          run("rm -rf /content/Seslab /content/BigVGAN /content/out_flow_v3 /content/out_flow_v3.tar.gz")
+          run("git clone --depth 1 https://github.com/${GITHUB_REPOSITORY}.git /content/Seslab")
+          run("git clone --depth 1 https://github.com/NVIDIA/BigVGAN.git /content/BigVGAN")
+          run("pip install -q librosa scipy soundfile pyworld transformers accelerate huggingface_hub einops")
+          run(
+              "python3 -u /content/Seslab/scripts/train_flow_v3_trtt_bigvgan.py "
+              "--repo ${GITHUB_REPOSITORY} "
+              "--bigvgan-dir /content/BigVGAN "
+              "--surr-ckpt /content/vtl_surrogate_whisper80.pt "
+              "--inv-ckpt /content/turkish_tensortract_v2_1_clean_sil.pt "
+              "--w3-wav /content/vtl_W3_v2_1_clean_sil.wav "
+              "--out-dir /content/out_flow_v3 "
+              "--epochs ${EPOCHS} --max-minutes 24.0"
+          )
+          run("tar -czf /content/out_flow_v3.tar.gz -C /content/out_flow_v3 .")
+          print(f"COLAB_TOPLAM_SURE_SN: {time.time() - t0:.1f}", flush=True)
+          PYEOF
+
+          sleep 4
+          python3 - << 'WATCHEOF'
+          import subprocess, sys, time
+          for attempt in range(1, 3):
+              print(f"=== colab exec deneme {attempt}/2 ===", flush=True)
+              p = subprocess.Popen(
+                  ["colab", "--auth=adc", "exec", "-s", "seslab-flow-v3", "--timeout", "2400", "-f", "/tmp/run_flow_v3.py"],
+                  stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, bufsize=1
+              )
+              lost = False
+              for line in p.stdout:
+                  sys.stdout.write(line)
+                  sys.stdout.flush()
+                  if "Connection was lost" in line:
+                      lost = True
+                      p.kill()
+                      break
+              rc = p.wait()
+              if not lost and rc == 0:
+                  raise SystemExit(0)
+              if lost and attempt < 2:
+                  print("WebSocket koptu, 5 sn bekleyip tekrar baglaniliyor...", flush=True)
+                  time.sleep(5)
+                  continue
+              raise SystemExit(1)
+          WATCHEOF
+
+          colab --auth=adc download -s "$SESSION" /content/out_flow_v3.tar.gz ./out_bundle/out_flow_v3.tar.gz
+          tar -xzf ./out_bundle/out_flow_v3.tar.gz -C ./out_bundle/
+          ls -la ./out_bundle/
+
+          python3 - << 'PYEOF'
+          import os, sys, shutil
+          sys.path.insert(0, "scripts")
+          from gdrive_sync import GDriveClient
+          gd = GDriveClient()
+
+          mp_p = os.path.join("out_bundle", "flow_v3_trtt_v21.pt")
+          if os.path.isfile(mp_p):
+              gd.upload_file(mp_p, "Projeler/Seslab/models/step3-flow-v3-trtt-v21")
+              print("Drive MODEL yuklendi (ayri klasor): flow_v3_trtt_v21.pt", flush=True)
+
+          for fn in sorted(os.listdir("out_bundle")):
+              if fn.endswith((".wav", ".png", ".json")):
+                  fp = os.path.join("out_bundle", fn)
+                  gd.upload_file(fp, "Projeler/Seslab/audio/step3-flow-v3-trtt-v21")
+                  shutil.copy2(fp, os.path.join("results", fn))
+          sum_p = "out_bundle/step3_flow_v3_summary.json"
+          if os.path.isfile(sum_p):
+              shutil.copy2(sum_p, "results/step3_flow_v3_summary.json")
+          PYEOF
+
+      - name: Ses ve grafik paketini Artifact olarak yukle
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: step3-flow-v3-results
+          path: |
+            results/val_flow_v3_bigvgan.wav
+            results/val_bigvgan_oracle.wav
+            results/step3_flow_v3_grafik.png
+            results/step3_flow_v3_summary.json
+          if-no-files-found: ignore
+
+      - name: Ozeti repoya kaydet
+        if: success()
+        run: |
+          git config user.name "Seslab Bot"
+          git config user.email "bot@seslab.local"
+          git add results/step3_flow_v3_summary.json
+          git diff --cached --quiet || git commit -m "Update Step 3 Flow v3 (TR-TT v2.1 + BigVGAN v2) summary"
+          git push
