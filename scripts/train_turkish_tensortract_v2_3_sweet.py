@@ -42,7 +42,6 @@ from train_turkish_tensortract_v1 import TurkishTensorTractNet, silence_contrast
 from train_turkish_tensortract_v2_whisper import (
     SR_W,
     NMELS_W,
-    NFFT_W,
     whisper_encoder_features,
     compute_cer_wer,
 )
@@ -223,28 +222,31 @@ def run_eval_only(args):
 
 def main():
     faulthandler.enable()
-    ap = argparse.ArgumentParser()
-    ap.add_argument("--repo", default="Aktarya/Seslab")
-    ap.add_argument("--data-dir", default="data_5h")
-    ap.add_argument("--speaker", default=os.path.join(os.path.dirname(SCRIPT_DIR), "results", "antalia_opt.speaker"))
-    ap.add_argument("--surr-ckpt", default="")
-    ap.add_argument("--init-inv-ckpt", default="")
-    ap.add_argument("--vuv-ckpt", default="")
-    ap.add_argument("--baseline-dir", default="")
-    ap.add_argument("--out-dir", default="results")
-    ap.add_argument("--epochs", type=int, default=140)
-    ap.add_argument("--lr", type=float, default=1.0e-4)
-    ap.add_argument("--train-only", action="store_true")
-    ap.add_argument("--eval-only", action="store_true")
-    args = ap.parse_args()
+    parser = argparse.ArgumentParser()
+    parser.add_argument("--repo", default="Aktarya/Seslab")
+    parser.add_argument("--dataset-tag", default="dataset-5h")
+    parser.add_argument("--speaker", default=os.path.join(os.path.dirname(SCRIPT_DIR), "results", "antalia_opt.speaker"))
+    parser.add_argument("--surr-ckpt", default="/content/vtl_surrogate_whisper80.pt")
+    parser.add_argument("--init-inv-ckpt", default="/content/turkish_tensortract_v2_1_clean_sil.pt")
+    parser.add_argument("--vuv-ckpt", default="/content/mel80_vuv_judge.pt")
+    parser.add_argument("--data-dir", default="/content/data")
+    parser.add_argument("--out-dir", default="/content/out_v23")
+    parser.add_argument("--baseline-dir", default="/content/baseline_wavs")
+    parser.add_argument("--epochs", type=int, default=140)
+    parser.add_argument("--lr", type=float, default=1.0e-4)
+    parser.add_argument("--train-only", action="store_true")
+    parser.add_argument("--eval-only", action="store_true")
+    args = parser.parse_args()
 
     os.makedirs(args.out_dir, exist_ok=True)
+    os.makedirs(args.data_dir, exist_ok=True)
+
     if args.eval_only:
         run_eval_only(args)
         return
 
+    from transformers import WhisperFeatureExtractor, WhisperModel
     import vocaltractlab_cython as vtl
-    from transformers import WhisperModel
 
     t0_all = time.time()
     random.seed(42)
@@ -254,18 +256,52 @@ def main():
     print(f"Cihaz: {device} | Step 2f-v2.3 Tatli Nokta VUV + Whisper | lr={args.lr} | ep={args.epochs}", flush=True)
 
     shutil.copyfile(os.path.abspath(args.speaker), vtl.DEFAULT_SPEAKER_PATH)
-    sr_vtl = float(vtl.AUDIO_SAMPLING_RATE)
-    t_lo = np.array(vtl.TRACT_PARAM_MIN, dtype=np.float32)
-    t_hi = np.array(vtl.TRACT_PARAM_MAX, dtype=np.float32)
-    g_lo = np.array(vtl.GLOTTIS_PARAM_MIN, dtype=np.float32)
-    g_hi = np.array(vtl.GLOTTIS_PARAM_MAX, dtype=np.float32)
+    sr_vtl = float(vtl.get_constants()["sr_internal"])
+    t_info = vtl.get_param_info("tract")
+    g_info = vtl.get_param_info("glottis")
+    t_lo = np.array([float(p["min"]) for p in t_info], dtype=np.float32)
+    t_hi = np.array([float(p["max"]) for p in t_info], dtype=np.float32)
+    g_lo = np.array([float(p["min"]) for p in g_info], dtype=np.float32)
+    g_hi = np.array([float(p["max"]) for p in g_info], dtype=np.float32)
+    lo_30 = np.concatenate([t_lo, g_lo])
+    hi_30 = np.concatenate([t_hi, g_hi])
 
-    npz_files = download_dataset(args.repo, args.data_dir)
-    mel_filters = librosa.filters.mel(sr=SR_W, n_fft=NFFT_W, n_mels=NMELS_W)
+    # Vekil VTL yukle (v2.2 ile birebir ayni mimari)
+    s_ckpt = torch.load(args.surr_ckpt, map_location=device, weights_only=False)
+    m_mean, m_std = s_ckpt["m_mean"], s_ckpt["m_std"]
+    surr_ema = VTLSurrogateNet(in_dim=30, out_dim=NMELS_W, dim=384, n_layers=8).to(device)
+    surr_ema.load_state_dict(s_ckpt["model"])
+    surr_ema.eval()
+    for p in surr_ema.parameters():
+        p.requires_grad_(False)
 
-    print(f"{len(npz_files)} klip hazirlaniyor (Whisper-Mel80 + pyworld VUV maskeleri)...", flush=True)
-    n_workers = min(os.cpu_count() or 2, 8)
-    with mp.Pool(n_workers, initializer=_init_vuv_worker, initargs=(mel_filters,)) as pool:
+    # Hazir Mel80 -> VUV Hakemini yukle ve dondur
+    v_ckpt = torch.load(args.vuv_ckpt, map_location=device, weights_only=False)
+    vuv_net = Mel80ToVUVNet(in_dim=NMELS_W, dim=128).to(device)
+    vuv_net.load_state_dict(v_ckpt["model"])
+    vuv_net.eval()
+    for p in vuv_net.parameters():
+        p.requires_grad_(False)
+    vuv_acc = float(v_ckpt.get("val_acc_pct", 92.47))
+    print(f"Hazir Mel80->VUV hakemi yuklendi ve donduruldu (Val Acc={vuv_acc:.2f}%).", flush=True)
+
+    # v2.1'den warm-start (v2.2 ile birebir ayni mimari)
+    inv_ckpt = torch.load(args.init_inv_ckpt, map_location=device, weights_only=False)
+    inv_net = TurkishTensorTractNet(in_dim=83, out_dim=30, dim=384, n_layers=8, smooth_sigma=1.2).to(device)
+    inv_net.load_state_dict(inv_ckpt["model"])
+    inv_ema = copy.deepcopy(inv_net).eval()
+    print(f"v2.1 warm-start agirliklari yuklendi: {args.init_inv_ckpt}", flush=True)
+
+    fe = WhisperFeatureExtractor.from_pretrained("openai/whisper-small")
+    mel_filters = np.asarray(fe.mel_filters, dtype=np.float32)
+    if mel_filters.shape[0] != NMELS_W:
+        mel_filters = mel_filters.T.copy()
+
+    npz_files = download_dataset(args.repo, args.dataset_tag, args.data_dir)
+    n_workers = min(10, os.cpu_count() or 4)
+    print(f"{len(npz_files)} klip Whisper-Mel80 + pyworld VUV olarak {n_workers} cekirdekte hazirlaniyor...", flush=True)
+    ctx = mp.get_context("spawn")
+    with ctx.Pool(processes=n_workers, initializer=_init_vuv_worker, initargs=(mel_filters,)) as pool:
         raw_items = pool.map(_prep_worker_vuv, npz_files)
     items = [x for x in raw_items if x is not None]
     print(f"Hazir klip: {len(items)} ({time.time() - t0_all:.1f} sn)", flush=True)
@@ -273,35 +309,6 @@ def main():
     val_idx = next((i for i, x in enumerate(items) if "1064" in x[0]), len(items) - 1)
     train_items = [x for i, x in enumerate(items) if i != val_idx]
     val_name, val_rmel, val_vmel, val_m30, val_f0, val_vp, val_rms, val_rvuv, val_vvuv = items[val_idx]
-
-    # Vekil VTL yukle
-    s_ck = torch.load(args.surr_ckpt, map_location="cpu", weights_only=False)
-    m_mean = s_ck["m_mean"].astype(np.float32)
-    m_std = s_ck["m_std"].astype(np.float32)
-    lo_30 = s_ck["lo_30"].astype(np.float32)
-    hi_30 = s_ck["hi_30"].astype(np.float32)
-    surr_ema = VTLSurrogateNet(in_dim=30, out_dim=NMELS_W, dim=256).to(device)
-    surr_ema.load_state_dict(s_ck["model"])
-    surr_ema.eval()
-    for p in surr_ema.parameters():
-        p.requires_grad_(False)
-
-    # Hazir Mel80 -> VUV Hakemini yukle ve dondur
-    v_ck = torch.load(args.vuv_ckpt, map_location="cpu", weights_only=False)
-    vuv_net = Mel80ToVUVNet(in_dim=NMELS_W, dim=128).to(device)
-    vuv_net.load_state_dict(v_ck["model"])
-    vuv_net.eval()
-    for p in vuv_net.parameters():
-        p.requires_grad_(False)
-    vuv_acc = float(v_ck.get("val_acc_pct", 92.47))
-    print(f"Hazir Mel80->VUV hakemi yuklendi ve donduruldu (Val Acc={vuv_acc:.2f}%).", flush=True)
-
-    # v2.1'den warm-start
-    inv_net = TurkishTensorTractNet(in_dim=NMELS_W + 3, out_dim=30, dim=384).to(device)
-    i_ck = torch.load(args.init_inv_ckpt, map_location="cpu", weights_only=False)
-    inv_net.load_state_dict(i_ck["model"])
-    inv_ema = copy.deepcopy(inv_net).eval()
-    print(f"v2.1 warm-start agirliklari yuklendi: {args.init_inv_ckpt}", flush=True)
 
     val_fp = [p for p in npz_files if "1064" in os.path.basename(p)][0]
     vd = np.load(val_fp)
