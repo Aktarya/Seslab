@@ -58,9 +58,9 @@ from train_vtl_surrogate_dagger import (
 
 def extract_clean_prosody(wav_f32: np.ndarray, n_fr: int, fmin: float = 60.0, fmax: float = 260.0):
     """
-    Erkek konusmaci icin oktav hatasiz (fmax=260 Hz) temiz F0, vprob ve RMS cikarir.
+    C++ pyworld (DIO+StoneMask) veya yedek hizli librosa.yin ile 100x hizli,
+    oktav hatasiz (fmax=260 Hz) temiz F0, voicing ve RMS cikarir.
     """
-    f0_r, voiced_r, vprob_r = librosa.pyin(wav_f32, fmin=fmin, fmax=fmax, sr=SR, hop_length=HOP_LENGTH)
     rms_r = librosa.feature.rms(y=wav_f32, frame_length=1024, hop_length=HOP_LENGTH)[0]
 
     def fit_len(arr, fill=0.0):
@@ -69,10 +69,23 @@ def extract_clean_prosody(wav_f32: np.ndarray, n_fr: int, fmin: float = 60.0, fm
             return arr[:n_fr]
         return np.pad(arr, (0, n_fr - len(arr)), mode="edge") if len(arr) > 0 else np.full(n_fr, fill, dtype=np.float32)
 
-    f0_r = fit_len(f0_r, np.nan)
-    voiced_r = fit_len(voiced_r.astype(np.float32), 0.0) > 0.5
-    vprob_r = np.nan_to_num(fit_len(vprob_r, 0.0), nan=0.0)
     rms_r = fit_len(rms_r, 0.0)
+    rms_smooth = uniform_filter1d(rms_r, size=5).astype(np.float32)
+
+    try:
+        import pyworld as pw
+        x64 = wav_f32.astype(np.float64)
+        fp_ms = (HOP_LENGTH / float(SR)) * 1000.0
+        _f0, t_ax = pw.dio(x64, SR, f0_floor=fmin, f0_ceil=fmax, frame_period=fp_ms)
+        f0_raw = pw.stonemask(x64, _f0, t_ax, SR)
+        f0_r = fit_len(f0_raw, 0.0)
+        voiced_r = (f0_r >= fmin) & (f0_r <= fmax) & (rms_smooth >= 0.008)
+        vprob_r = uniform_filter1d(voiced_r.astype(np.float32), size=3)
+    except Exception:
+        f0_raw = librosa.yin(wav_f32, fmin=fmin, fmax=fmax, sr=SR, frame_length=1024, hop_length=HOP_LENGTH)
+        f0_r = fit_len(f0_raw, 0.0)
+        voiced_r = np.isfinite(f0_r) & (f0_r >= fmin + 2.0) & (f0_r <= fmax - 2.0) & (rms_smooth >= 0.012)
+        vprob_r = uniform_filter1d(voiced_r.astype(np.float32), size=3)
 
     valid = voiced_r & np.isfinite(f0_r) & (f0_r >= fmin) & (f0_r <= fmax)
     if valid.sum() > 5:
@@ -83,7 +96,6 @@ def extract_clean_prosody(wav_f32: np.ndarray, n_fr: int, fmin: float = 60.0, fm
     else:
         f0_clean = np.full(n_fr, 125.0, dtype=np.float32)
 
-    rms_smooth = uniform_filter1d(rms_r, size=5).astype(np.float32)
     return f0_clean, vprob_r.astype(np.float32), rms_smooth
 
 
