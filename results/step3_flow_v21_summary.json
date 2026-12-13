@@ -1,0 +1,70 @@
+{
+  "version": "Flow Matching (OT-CFM) + Hazir BigVGAN v2 (24 kHz, 100-bant)",
+  "gpu": "1x NVIDIA L4",
+  "peak_vram_gb_per_gpu": 2.18,
+  "params_m": 31.41,
+  "epochs_completed": 823,
+  "val_clip": "clip_c4_1064.npz",
+  "val_vtl_mel_l1": 0.8902,
+  "val_flow_mel_l1": 0.4031,
+  "val_post_bigvgan_mel_l1": 0.4159,
+  "val_mrstft": 1.2309,
+  "best_cfg": 1.15,
+  "cfg_mel_l1": {
+    "1.0": 0.4073,
+    "1.15": 0.4031
+  },
+  "diag": {
+    "real_buzz_93_db": 5.62,
+    "gen_buzz_93_db": 5.39,
+    "real_voiced": 699,
+    "gen_voiced": 595,
+    "f0_corr": 0.708,
+    "f0_med_err_hz": 2.52,
+    "rms_real": 0.0867,
+    "rms_gen": 0.0821,
+    "silence_p10_real_db": -55.84,
+    "silence_p10_gen_db": -56.37,
+    "band_diffs_db": {
+      "0-1k": -0.63,
+      "1-4k": 0.87,
+      "4-8k": 0.66,
+      "8-12k": -0.08
+    },
+    "clip_samples": 0
+  },
+  "ckpt_mb": 119.88,
+  "elapsed_min": 26.22,
+  "timestamp": "22:59:22 (TR)",
+  "ev_safe_flow": {
+    "mel100_l1": 0.4176,
+    "mrstft": 1.2302,
+    "f0_corr": 0.957,
+    "f0_med_err_hz": 3.11,
+    "real_voiced": 759,
+    "gen_voiced": 500,
+    "band_diffs_db": {
+      "0-1k": -0.61,
+      "1-4k": 0.3,
+      "4-8k": 0.3,
+      "8-12k": -0.04
+    },
+    "silence_db": -49.7,
+    "speech_db": -20.9,
+    "contrast_db": 28.8
+  },
+  "dataset_tag": "dataset-5h-v21",
+  "reference_transcript_tr": "Şimdi şunları yapacağım. Önce kaydınızı güncelleyeceğim. Sonra size yazılı bir özet göndereceğim. En son da takip bildirimi açacağım. Bunların tamamı en fazla 3 dakika sürecek. Hattayken hepsini bitireceğim.",
+  "cer_wer_table": {
+    "Flow_v21_BigVGAN": {
+      "cer_pct": 0.6,
+      "wer_pct": 3.6,
+      "transcript": "Şimdi şunları yapacağım. Önce kaydınızı güncelleyeceğim. Sonra size yazılı bir özet göndereceğim. En son da takip bildirimin açacağım. Bunların tamamı en fazla 3 dakika sürecek. Hattayken hepsini bitireceğim."
+    },
+    "BigVGAN_Oracle": {
+      "cer_pct": 0.0,
+      "wer_pct": 0.0,
+      "transcript": "Şimdi şunları yapacağım. Önce kaydınızı güncelleyeceğim. Sonra size yazılı bir özet göndereceğim. En son da takip bildirimi açacağım. Bunların tamamı en fazla 3 dakika sürecek. Hattayken hepsini bitireceğim."
+    }
+  }
+}
