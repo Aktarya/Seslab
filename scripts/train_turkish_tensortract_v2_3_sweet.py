@@ -226,7 +226,7 @@ def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--repo", default="Aktarya/Seslab")
     ap.add_argument("--data-dir", default="data_5h")
-    ap.add_argument("--speaker", default="results/antalia_opt.speaker")
+    ap.add_argument("--speaker", default=os.path.join(os.path.dirname(SCRIPT_DIR), "results", "antalia_opt.speaker"))
     ap.add_argument("--surr-ckpt", default="")
     ap.add_argument("--init-inv-ckpt", default="")
     ap.add_argument("--vuv-ckpt", default="")
