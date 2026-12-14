@@ -99,15 +99,23 @@ jobs:
           colab --auth=adc usage || true
 
           ALLOCATED_GPU=""
-          for G in L4 T4; do
+          for ROUND in 1 2 3; do
             if [ -n "$ALLOCATED_GPU" ]; then break; fi
-            echo "=== GPU DENENIYOR: $G ==="
-            if colab --auth=adc new -s "$SESSION" --gpu "$G"; then
-              ALLOCATED_GPU="$G"
-              echo "=== SECILEN GPU: $ALLOCATED_GPU ==="
-            else
-              echo "UYARI: $G su an dolu, siradaki GPU deneniyor..."
-              colab --auth=adc stop -s "$SESSION" >/dev/null 2>&1 || true
+            echo "=== GPU AYIRMA TURU $ROUND/3 ==="
+            for G in L4 T4; do
+              if [ -n "$ALLOCATED_GPU" ]; then break; fi
+              echo "=== GPU DENENIYOR: $G ==="
+              if colab --auth=adc new -s "$SESSION" --gpu "$G"; then
+                ALLOCATED_GPU="$G"
+                echo "=== SECILEN GPU: $ALLOCATED_GPU ==="
+              else
+                echo "UYARI: $G su an dolu, siradaki GPU deneniyor..."
+                colab --auth=adc stop -s "$SESSION" >/dev/null 2>&1 || true
+              fi
+            done
+            if [ -z "$ALLOCATED_GPU" ] && [ "$ROUND" -lt 3 ]; then
+              echo "Gecici kapasite yogunlugu, 30 sn bekleyip tekrar deneniyor..."
+              sleep 30
             fi
           done
           if [ -z "$ALLOCATED_GPU" ]; then
