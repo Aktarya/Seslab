@@ -260,7 +260,21 @@ jobs:
           print(f"BG_LAUNCHED PID={proc.pid}", flush=True)
           PYEOF
 
-          colab --auth=adc exec -s "$SESSION" --timeout 120 -f /tmp/launch_flow_v22.py
+          sleep 5
+          LAUNCH_OK=0
+          for ATT in 1 2 3; do
+            echo "=== BG baslatma deneme $ATT/3 ==="
+            if timeout -k 10 90 colab --auth=adc exec -s "$SESSION" --timeout 60 -f /tmp/launch_flow_v22.py | tee /tmp/launch_out.txt && grep -q "BG_LAUNCHED PID=" /tmp/launch_out.txt; then
+              LAUNCH_OK=1
+              break
+            fi
+            echo "UYARI: Baslatma deneme $ATT basarisiz, 5 sn sonra tekrar deneniyor..."
+            sleep 5
+          done
+          if [ "$LAUNCH_OK" -ne 1 ]; then
+            echo "HATA: Arka plan egitimi 3 denemede baslatilamadi, VM hemen kapatiliyor!"
+            exit 1
+          fi
 
           # WebSocket kopmalarina %100 dayanikli izleme dongusu (her 45 sn'de yeni loglari ceker)
           python3 - << 'WATCHEOF'
@@ -280,10 +294,17 @@ jobs:
                   f"print(f'__META__ {{sz}} {{st}} {{alive}}', flush=True); "
                   f"print(data.decode('utf-8','replace'), end='', flush=True)"
               )
-              r = subprocess.run(
-                  ["colab", "--auth=adc", "exec", "-s", "seslab-flow-v22", "--timeout", "120", "-c", poll_code],
-                  capture_output=True, text=True
-              )
+              try:
+                  r = subprocess.run(
+                      ["timeout", "-k", "10", "120", "colab", "--auth=adc", "exec", "-s", "seslab-flow-v22", "--timeout", "90", "-c", poll_code],
+                      capture_output=True, text=True, timeout=135
+                  )
+              except subprocess.TimeoutExpired:
+                  class _FakeR:
+                      returncode = 124
+                      stdout = ""
+                      stderr = "poll timeout"
+                  r = _FakeR()
               if r.returncode != 0:
                   consec_err += 1
                   print(f"[POLL UYARI {consec_err}/5] gecici baglanti hatasi, tekrar deneniyor...", flush=True)
