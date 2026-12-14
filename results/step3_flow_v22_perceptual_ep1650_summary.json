@@ -1,0 +1,80 @@
+{
+  "version": "Flow Matching v2.2 Perceptual (Mel100ToVUVNet + Whisper-Small + Mel-Grad) + BigVGAN v2",
+  "gpu": "NVIDIA L4",
+  "params_m": 31.41,
+  "start_ep": 155,
+  "epochs_completed": 1650,
+  "aux_weights": {
+    "w_vuv": 0.08,
+    "w_grad": 0.1,
+    "w_whisp": 0.06,
+    "whisper_every": 6,
+    "whisper_every_late": 4,
+    "whisper_late_ep": 1250
+  },
+  "vuv100_judge_val_real_acc_pct": 90.13,
+  "vuv100_judge_val_avg_acc_pct": 94.46,
+  "val_clip": "clip_c4_1064.npz",
+  "val_vtl_mel_l1": 0.8902,
+  "val_flow_mel_l1": 0.3871,
+  "val_post_bigvgan_mel_l1": 0.4006,
+  "val_mrstft": 1.1748,
+  "best_cfg": 1.15,
+  "cfg_mel_l1": {
+    "1.0": 0.3873,
+    "1.15": 0.3871
+  },
+  "diag": {
+    "real_buzz_93_db": 5.62,
+    "gen_buzz_93_db": 6.39,
+    "real_voiced": 699,
+    "gen_voiced": 626,
+    "f0_corr": 0.702,
+    "f0_med_err_hz": 2.47,
+    "rms_real": 0.0867,
+    "rms_gen": 0.0792,
+    "silence_p10_real_db": -55.84,
+    "silence_p10_gen_db": -56.25,
+    "band_diffs_db": {
+      "0-1k": -0.86,
+      "1-4k": -0.08,
+      "4-8k": -0.57,
+      "8-12k": -0.81
+    },
+    "clip_samples": 0
+  },
+  "ckpt_mb": 119.88,
+  "elapsed_min": 159.4,
+  "timestamp": "13:26:09 (TR)",
+  "ev_safe_flow": {
+    "mel100_l1": 0.4028,
+    "mrstft": 1.1741,
+    "f0_corr": 0.949,
+    "f0_med_err_hz": 2.53,
+    "real_voiced": 759,
+    "gen_voiced": 519,
+    "band_diffs_db": {
+      "0-1k": -0.63,
+      "1-4k": 0.03,
+      "4-8k": -0.3,
+      "8-12k": -0.41
+    },
+    "silence_db": -49.8,
+    "speech_db": -21.1,
+    "contrast_db": 28.7
+  },
+  "dataset_tag": "dataset-5h-v21",
+  "reference_transcript_tr": "Şimdi şunları yapacağım. Önce kaydınızı güncelleyeceğim. Sonra size yazılı bir özet göndereceğim. En son da takip bildirimi açacağım. Bunların tamamı en fazla 3 dakika sürecek. Hattayken hepsini bitireceğim.",
+  "cer_wer_table": {
+    "Flow_v22_Perceptual_1650": {
+      "cer_pct": 1.7,
+      "wer_pct": 14.3,
+      "transcript": "Şimdi şunları yapacağım. Önce kaydımızı güncelleyeceğim. Sonra size yazılı bir özet göndereceğim. En son da takip bildirimin açacağım. Bunların tamamı en fazla 3 dakika sürecek. Hatta iken hepsini bitireceğim."
+    },
+    "BigVGAN_Oracle": {
+      "cer_pct": 0.0,
+      "wer_pct": 0.0,
+      "transcript": "Şimdi şunları yapacağım. Önce kaydınızı güncelleyeceğim. Sonra size yazılı bir özet göndereceğim. En son da takip bildirimi açacağım. Bunların tamamı en fazla 3 dakika sürecek. Hattayken hepsini bitireceğim."
+    }
+  }
+}
