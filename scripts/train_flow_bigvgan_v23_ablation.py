@@ -1,0 +1,626 @@
+#!/usr/bin/env python3
+"""
+Seslab Adim 3 (v2.3 A/B Deneyi): Whisper'siz 3x Hizli Flow + Matematiksel Ritim & d4c Harmoniklik
+Iki temiz deney modu (--mode):
+  1) math_only:     CFM (1.0) + Mel-Gradient (0.06) + Cift Olcekli Zarf Modulasyonu STFT (0.08)
+  2) math_plus_d4c: Yukaridakiler + pyworld d4c Bant Bazli Harmoniklik Hakemi Mel100ToHarmonicityNet (0.06)
+Whisper egitim icinde YOK -> ~3x hizli (~750-850 epoch / 26 dk L4); final CER/WER yine bagimsiz whisper-medium ile olculur.
+"""
+
+import os
+import sys
+import math
+import time
+import json
+import random
+import argparse
+import datetime
+from concurrent.futures import ProcessPoolExecutor
+
+import numpy as np
+import torch
+import torch.nn as nn
+import torch.nn.functional as F
+from torch.utils.data import Dataset, DataLoader
+from scipy.signal import resample_poly
+
+import matplotlib
+matplotlib.use("Agg")
+import matplotlib.pyplot as plt
+
+SCRIPT_DIR = os.path.dirname(os.path.abspath(__file__))
+if SCRIPT_DIR not in sys.path:
+    sys.path.insert(0, SCRIPT_DIR)
+
+from train_flow_bigvgan import (
+    SR, HOP_LENGTH, N_MELS, SIGMA_MIN,
+    write_wav_24k, extract_f0_voicing_energy, load_bigvgan_v2,
+    download_dataset, FlowMelNet, sample_ode_midpoint,
+    full_acoustic_report, mr_stft_loss, update_ema,
+)
+
+SR_W = 16000
+HOP_W = 160
+
+
+class DualScaleModulationLoss(nn.Module):
+    """
+    Zaman-cozunurluklu cift olcekli Zarf Modulasyonu (Temporal STFT over Mel100):
+    - Kisa pencere (32 kare ~0.34 sn, hop 8): tekil hece atak-tepe-sonum & unsuz gecisleri
+    - Orta pencere (64 kare ~0.68 sn, hop 16): kelime ici vurgu ve ritim akisi
+    DC (0 Hz) haric log-genlik L1 farki; %100 saf matematik, sifir sinir agi gurultusu.
+    """
+    def __init__(self):
+        super().__init__()
+        self.register_buffer("w32", torch.hann_window(32), persistent=False)
+        self.register_buffer("w64", torch.hann_window(64), persistent=False)
+
+    def _one_scale(self, pred_mel: torch.Tensor, real_mel: torch.Tensor, n_fft: int, hop: int, win: torch.Tensor) -> torch.Tensor:
+        # pred_mel, real_mel: [B, 100, T] -> per-sample scalar [B]
+        B, C, T = pred_mel.shape
+        xp = pred_mel.float().reshape(B * C, T)
+        xr = real_mel.float().reshape(B * C, T)
+        sp = torch.stft(xp, n_fft=n_fft, hop_length=hop, win_length=n_fft, window=win, return_complex=True)
+        sr = torch.stft(xr, n_fft=n_fft, hop_length=hop, win_length=n_fft, window=win, return_complex=True)
+        # DC bini (0 Hz) haric -> [B*C, F-1, frames]
+        mp = torch.log(sp[:, 1:, :].abs() + 1e-4)
+        mr = torch.log(sr[:, 1:, :].abs() + 1e-4)
+        diff = (mp - mr).abs().reshape(B, C, -1).mean(dim=(1, 2))
+        return diff
+
+    def forward(self, pred_mel: torch.Tensor, real_mel: torch.Tensor) -> torch.Tensor:
+        l32 = self._one_scale(pred_mel, real_mel, 32, 8, self.w32)
+        l64 = self._one_scale(pred_mel, real_mel, 64, 16, self.w64)
+        return 0.5 * (l32 + l64)
+
+
+class Mel100ToHarmonicityNet(nn.Module):
+    """
+    Dogrudan 100-bant BigVGAN Mel -> 5 kanalli Bant Bazli Harmoniklik Hakemi:
+      ch 0..3: 4 frekans bandinda (0-1k, 1-2.5k, 2.5-5k, 5-8k) harmoniklik = 1 - aperiodicity (0=gurultu, 1=saf harmonik)
+      ch 4:    genel sesli kare (voiced 0/1)
+    """
+    def __init__(self, in_dim: int = N_MELS, dim: int = 128, out_dim: int = 5):
+        super().__init__()
+        self.in_proj = nn.Conv1d(in_dim, dim, kernel_size=5, padding=2)
+        self.blocks = nn.ModuleList([
+            nn.Sequential(
+                nn.Conv1d(dim, dim, kernel_size=5, padding=2 * d, dilation=d),
+                nn.GroupNorm(8, dim),
+                nn.GELU(),
+                nn.Conv1d(dim, dim, kernel_size=1),
+            )
+            for d in (1, 2, 4)
+        ])
+        self.head = nn.Conv1d(dim, out_dim, kernel_size=1)
+
+    def forward(self, mel100: torch.Tensor) -> torch.Tensor:
+        h = F.gelu(self.in_proj(mel100))
+        for blk in self.blocks:
+            h = h + blk(h)
+        return torch.sigmoid(self.head(h))  # [B, 5, T] in [0, 1]
+
+
+def _pyworld_d4c_worker(fp: str):
+    """pyworld dio + stonemask + d4c ile 5 kanalli bant bazli harmoniklik [5, T_bv] cikarir."""
+    import pyworld as pw
+    d = np.load(fp)
+    r24 = d["real_int16"].astype(np.float32) / 32768.0
+    v24 = d["vtl_int16"].astype(np.float32) / 32768.0
+    L = min(len(r24), len(v24))
+    r24, v24 = r24[:L], v24[:L]
+    n_bv = max(1, L // HOP_LENGTH)
+
+    r16 = resample_poly(r24, 2, 3).astype(np.float32)
+    v16 = resample_poly(v24, 2, 3).astype(np.float32)
+    n_w = min(len(r16), len(v16)) // HOP_W
+
+    # 16 kHz FFT=1024 -> 513 bin (0..8000 Hz), 4 algisal bant dilimi
+    # bin = f / 8000 * 512
+    b_slices = [(1, 64), (64, 160), (160, 320), (320, 513)]
+
+    def extract_5ch(w16, apply_rms_gate: bool):
+        x64 = w16[:n_w * HOP_W].astype(np.float64)
+        _f0, t_ax = pw.dio(x64, SR_W, f0_floor=60.0, f0_ceil=260.0, frame_period=10.0)
+        f0 = pw.stonemask(x64, _f0, t_ax, SR_W)
+        ap = pw.d4c(x64, f0, t_ax, SR_W)  # [T_pw, 513] in [0, 1]
+        if len(f0) >= n_w:
+            f0, ap = f0[:n_w], ap[:n_w]
+        else:
+            p = n_w - len(f0)
+            f0 = np.pad(f0, (0, p), mode="edge")
+            ap = np.pad(ap, ((0, p), (0, 0)), mode="edge")
+        voiced = ((f0 >= 60.0) & (f0 <= 260.0)).astype(np.float32)
+        if apply_rms_gate:
+            pad = HOP_W
+            xp = np.pad(w16[:n_w * HOP_W], (pad, pad + 320), mode="reflect")
+            idx = np.arange(n_w)[:, None] * HOP_W + np.arange(320)[None, :]
+            rms = np.sqrt(np.mean(xp[idx] ** 2, axis=1) + 1e-10)
+            voiced = voiced * (rms >= 0.008).astype(np.float32)
+
+        # Harmoniklik = (1 - aperiodicity) * voiced (sessiz karelerde 0)
+        harm_4 = np.empty((4, n_w), dtype=np.float32)
+        for bi, (lo, hi) in enumerate(b_slices):
+            h_b = np.clip(1.0 - np.mean(ap[:, lo:hi], axis=1), 0.0, 1.0).astype(np.float32)
+            harm_4[bi] = h_b * voiced
+        feat_w = np.vstack([harm_4, voiced[None, :]])  # [5, n_w]
+
+        x_old = np.linspace(0.0, 1.0, n_w)
+        x_new = np.linspace(0.0, 1.0, n_bv)
+        feat_bv = np.empty((5, n_bv), dtype=np.float32)
+        for c in range(5):
+            feat_bv[c] = np.interp(x_new, x_old, feat_w[c])
+        feat_bv[4] = (feat_bv[4] >= 0.5).astype(np.float32)
+        return feat_bv.astype(np.float16)
+
+    return os.path.basename(fp), extract_5ch(r16, True), extract_5ch(v16, False)
+
+
+class Harm100Dataset(Dataset):
+    def __init__(self, items, seg_frames=256):
+        self.items = items
+        self.seg_frames = seg_frames
+
+    def __len__(self):
+        return len(self.items) * 4
+
+    def __getitem__(self, idx):
+        rm, vm, _, r_h5, v_h5 = self.items[idx % len(self.items)]
+        use_vtl = (idx % 2 == 1)
+        mel = (vm if use_vtl else rm).astype(np.float32)
+        h5 = (v_h5 if use_vtl else r_h5).astype(np.float32)
+        T = mel.shape[1]
+        if T <= self.seg_frames:
+            p = self.seg_frames - T
+            mel = np.pad(mel, ((0, 0), (0, p)), mode="edge")
+            h5 = np.pad(h5, ((0, 0), (0, p)), mode="constant")
+        else:
+            st = random.randint(0, T - self.seg_frames)
+            mel = mel[:, st:st + self.seg_frames]
+            h5 = h5[:, st:st + self.seg_frames]
+        return torch.from_numpy(mel), torch.from_numpy(h5)
+
+
+class FlowAblationDataset(Dataset):
+    def __init__(self, items, real_mean, real_std, vtl_mean, vtl_std, c33_mean, c33_std, seg_frames=256, has_d4c=False):
+        self.items = items
+        self.real_mean, self.real_std = real_mean, real_std
+        self.vtl_mean, self.vtl_std = vtl_mean, vtl_std
+        self.c33_mean, self.c33_std = c33_mean, c33_std
+        self.seg_frames = seg_frames
+        self.has_d4c = has_d4c
+
+    def __len__(self):
+        return len(self.items) * 2
+
+    def __getitem__(self, idx):
+        it = self.items[idx % len(self.items)]
+        rm, vm, c33 = it[0], it[1], it[2]
+        r_h5 = it[3] if self.has_d4c else None
+        T = rm.shape[1]
+        if T <= self.seg_frames:
+            p = self.seg_frames - T
+            rm = np.pad(rm, ((0, 0), (0, p)), mode="edge")
+            vm = np.pad(vm, ((0, 0), (0, p)), mode="edge")
+            c33 = np.pad(c33, ((0, 0), (0, p)), mode="edge")
+            if self.has_d4c:
+                r_h5 = np.pad(r_h5, ((0, 0), (0, p)), mode="constant")
+        else:
+            st = random.randint(0, T - self.seg_frames)
+            rm = rm[:, st:st + self.seg_frames]
+            vm = vm[:, st:st + self.seg_frames]
+            c33 = c33[:, st:st + self.seg_frames]
+            if self.has_d4c:
+                r_h5 = r_h5[:, st:st + self.seg_frames]
+        x1 = (rm.astype(np.float32) - self.real_mean) / self.real_std
+        vm_n = (vm.astype(np.float32) - self.vtl_mean) / self.vtl_std
+        c33_n = (c33.astype(np.float32) - self.c33_mean) / self.c33_std
+        cond = np.concatenate([vm_n, c33_n], axis=0)
+        h5_t = torch.from_numpy(r_h5.astype(np.float32)) if self.has_d4c else torch.zeros(1)
+        return torch.from_numpy(x1), torch.from_numpy(cond), h5_t
+
+
+def train_harmonicity_judge(train_items, val_item, device, use_cuda, amp_dtype, out_dir, epochs=30):
+    t0 = time.time()
+    print(f"=== FAZ 1: Dogrudan 100-Bant Mel100ToHarmonicityNet (d4c) Egitimi ({epochs} ep) ===", flush=True)
+    ds_h = Harm100Dataset(train_items, seg_frames=256)
+    ld_h = DataLoader(ds_h, batch_size=64, shuffle=True, drop_last=True, num_workers=0)
+    judge = Mel100ToHarmonicityNet(in_dim=N_MELS, dim=128, out_dim=5).to(device)
+    opt = torch.optim.AdamW(judge.parameters(), lr=1.5e-3, weight_decay=1e-4)
+    sched = torch.optim.lr_scheduler.CosineAnnealingLR(opt, T_max=epochs)
+
+    v_rm = torch.from_numpy(val_item[0].astype(np.float32)).unsqueeze(0).to(device)
+    v_rh5 = val_item[3].astype(np.float32)
+
+    best_mae, best_vuv_acc, best_state = 999.0, 0.0, None
+    for ep in range(1, epochs + 1):
+        judge.train()
+        for mel, h5 in ld_h:
+            mel, h5 = mel.to(device), h5.to(device)
+            with torch.amp.autocast("cuda", dtype=amp_dtype, enabled=use_cuda):
+                pred = judge(mel)
+                loss = F.l1_loss(pred[:, :4, :], h5[:, :4, :]) + 0.5 * F.binary_cross_entropy(pred[:, 4, :].clamp(1e-5, 1 - 1e-5), h5[:, 4, :])
+            opt.zero_grad(set_to_none=True)
+            loss.backward()
+            torch.nn.utils.clip_grad_norm_(judge.parameters(), 1.0)
+            opt.step()
+        sched.step()
+
+        if ep % 5 == 0 or ep == epochs:
+            judge.eval()
+            with torch.no_grad():
+                pr = judge(v_rm)[0].cpu().numpy()
+                mae = float(np.mean(np.abs(pr[:4] - v_rh5[:4])))
+                v_acc = 100.0 * float(np.mean((pr[4] >= 0.5) == (v_rh5[4] >= 0.5)))
+                if mae < best_mae:
+                    best_mae, best_vuv_acc = mae, v_acc
+                    best_state = {k: v.detach().cpu().clone() for k, v in judge.state_dict().items()}
+                if ep % 10 == 0 or ep == epochs:
+                    print(f"  Harm100 Ep {ep:2d}/{epochs} | RealHarmMAE={mae:.4f} | RealVUVAcc={v_acc:.2f}%", flush=True)
+
+    judge.load_state_dict(best_state)
+    judge.eval()
+    for p in judge.parameters():
+        p.requires_grad_(False)
+    torch.save({"model": best_state, "val_harm_mae": round(best_mae, 4), "val_real_vuv_acc_pct": round(best_vuv_acc, 2)},
+               os.path.join(out_dir, "mel100_harm_judge.pt"))
+    print(f"Mel100ToHarmonicityNet hazir! RealHarmMAE={best_mae:.4f} | RealVUVAcc={best_vuv_acc:.2f}% ({time.time() - t0:.1f} sn)", flush=True)
+    return judge, best_mae, best_vuv_acc
+
+
+def main():
+    t0 = time.time()
+    parser = argparse.ArgumentParser()
+    parser.add_argument("--mode", choices=["math_only", "math_plus_d4c"], required=True)
+    parser.add_argument("--repo", default="Aktarya/Seslab")
+    parser.add_argument("--dataset-tag", default="dataset-5h-v21")
+    parser.add_argument("--bigvgan-dir", default="/content/BigVGAN")
+    parser.add_argument("--data-dir", default="/content/data_v23")
+    parser.add_argument("--out-dir", default="/content/out_v23")
+    parser.add_argument("--epochs", type=int, default=1000)
+    parser.add_argument("--batch-size", type=int, default=32)
+    parser.add_argument("--seg-frames", type=int, default=256)
+    parser.add_argument("--lr", type=float, default=3e-4)
+    parser.add_argument("--p-uncond", type=float, default=0.10)
+    parser.add_argument("--ode-steps", type=int, default=32)
+    parser.add_argument("--sway-coef", type=float, default=-0.5)
+    parser.add_argument("--w-grad", type=float, default=0.06)
+    parser.add_argument("--w-mod", type=float, default=0.08)
+    parser.add_argument("--w-harm", type=float, default=0.06)
+    parser.add_argument("--aux-start-ep", type=int, default=40)
+    parser.add_argument("--aux-ramp-ep", type=int, default=80)
+    parser.add_argument("--max-minutes", type=float, default=26.0)
+    args = parser.parse_args()
+
+    use_d4c = (args.mode == "math_plus_d4c")
+    os.makedirs(args.out_dir, exist_ok=True)
+    random.seed(42)
+    np.random.seed(42)
+    torch.manual_seed(42)
+
+    use_cuda = torch.cuda.is_available()
+    device = torch.device("cuda" if use_cuda else "cpu")
+    use_bf16 = use_cuda and torch.cuda.is_bf16_supported()
+    amp_dtype = torch.bfloat16 if use_bf16 else torch.float16
+    gpu_name = torch.cuda.get_device_name(0) if use_cuda else "CPU"
+    print(f"Mode: {args.mode} | GPU: {gpu_name} | w_grad={args.w_grad} | w_mod={args.w_mod} | w_harm={args.w_harm if use_d4c else 0.0}", flush=True)
+
+    npz_files = download_dataset(args.repo, args.dataset_tag, args.data_dir)
+    val_candidates = [f for f in npz_files if os.path.basename(f) == "clip_c4_1064.npz"]
+    val_file = val_candidates[0] if val_candidates else npz_files[-1]
+
+    d4c_map = {}
+    if use_d4c:
+        t_d4c = time.time()
+        n_workers = min(8, os.cpu_count() or 4)
+        with ProcessPoolExecutor(max_workers=n_workers) as ex:
+            for nm, rh5, vh5 in ex.map(_pyworld_d4c_worker, npz_files):
+                d4c_map[nm] = (rh5, vh5)
+        print(f"pyworld d4c 5-kanal harmoniklik cikarildi: {len(d4c_map)} klip ({time.time() - t_d4c:.1f} sn)", flush=True)
+
+    bigvgan_model, h, get_mel_spectrogram = load_bigvgan_v2(args.bigvgan_dir, device)
+    t_prep = time.time()
+    all_items, val_item, val_real_wav = [], None, None
+
+    sum_rm = np.zeros((N_MELS, 1), dtype=np.float64)
+    sum_rm2 = np.zeros((N_MELS, 1), dtype=np.float64)
+    sum_vm = np.zeros((N_MELS, 1), dtype=np.float64)
+    sum_vm2 = np.zeros((N_MELS, 1), dtype=np.float64)
+    sum_c = np.zeros((33, 1), dtype=np.float64)
+    sum_c2 = np.zeros((33, 1), dtype=np.float64)
+    total_fr = 0
+
+    with torch.no_grad():
+        for fp in npz_files:
+            nm = os.path.basename(fp)
+            d = np.load(fp)
+            r = d["real_int16"].astype(np.float32) / 32768.0
+            v = d["vtl_int16"].astype(np.float32) / 32768.0
+            m30 = (d["motor30_f16"] if "motor30_f16" in d else d["motor30"]).astype(np.float32)
+            L = min(len(r), len(v))
+            r, v = r[:L], v[:L]
+
+            rm = get_mel_spectrogram(torch.from_numpy(r).unsqueeze(0).to(device), h).squeeze(0).cpu().numpy()
+            vm = get_mel_spectrogram(torch.from_numpy(v).unsqueeze(0).to(device), h).squeeze(0).cpu().numpy()
+            n_fr = min(rm.shape[1], vm.shape[1], len(m30))
+            if use_d4c:
+                rh5, vh5 = d4c_map[nm]
+                n_fr = min(n_fr, rh5.shape[1], vh5.shape[1])
+            if n_fr < 40:
+                continue
+            rm, vm = rm[:, :n_fr], vm[:, :n_fr]
+            m30_t = m30[:n_fr].T
+            pros = extract_f0_voicing_energy(r, n_fr)
+            c33 = np.concatenate([m30_t, pros[:, [1, 2, 3]].T], axis=0).astype(np.float32)
+
+            if use_d4c:
+                item = (rm.astype(np.float16), vm.astype(np.float16), c33.astype(np.float16), rh5[:, :n_fr], vh5[:, :n_fr])
+            else:
+                item = (rm.astype(np.float16), vm.astype(np.float16), c33.astype(np.float16))
+
+            if fp == val_file:
+                val_item, val_real_wav = item, r
+            else:
+                all_items.append(item)
+                rm_t, vm_t = rm.astype(np.float64), vm.astype(np.float64)
+                sum_rm += rm_t.sum(axis=1, keepdims=True)
+                sum_rm2 += (rm_t ** 2).sum(axis=1, keepdims=True)
+                sum_vm += vm_t.sum(axis=1, keepdims=True)
+                sum_vm2 += (vm_t ** 2).sum(axis=1, keepdims=True)
+                sum_c += c33.sum(axis=1, keepdims=True)
+                sum_c2 += (c33 ** 2).sum(axis=1, keepdims=True)
+                total_fr += n_fr
+
+    bigvgan_model = bigvgan_model.cpu()
+    if use_cuda:
+        torch.cuda.empty_cache()
+
+    real_mean = (sum_rm / total_fr).astype(np.float32)
+    real_std = np.maximum(np.sqrt(np.maximum(sum_rm2 / total_fr - real_mean ** 2, 1e-6)), 1e-2).astype(np.float32)
+    vtl_mean = (sum_vm / total_fr).astype(np.float32)
+    vtl_std = np.maximum(np.sqrt(np.maximum(sum_vm2 / total_fr - vtl_mean ** 2, 1e-6)), 1e-2).astype(np.float32)
+    c33_mean = (sum_c / total_fr).astype(np.float32)
+    c33_std = np.maximum(np.sqrt(np.maximum(sum_c2 / total_fr - c33_mean ** 2, 1e-6)), 1e-2).astype(np.float32)
+    print(f"Mel100 on-hazirlik bitti: {len(all_items)} egitim + 1 val ({time.time() - t_prep:.1f} sn)", flush=True)
+
+    harm_judge, harm_val_mae, harm_val_vuv = None, None, None
+    if use_d4c:
+        harm_judge, harm_val_mae, harm_val_vuv = train_harmonicity_judge(
+            all_items, val_item, device, use_cuda, amp_dtype, args.out_dir, epochs=30
+        )
+
+    mod_loss_fn = DualScaleModulationLoss().to(device)
+
+    v_rm = val_item[0].astype(np.float32)
+    v_vm = val_item[1].astype(np.float32)
+    v_c33 = val_item[2].astype(np.float32)
+    val_cond_np = np.concatenate([(v_vm - vtl_mean) / vtl_std, (v_c33 - c33_mean) / c33_std], axis=0)
+    t_val_cond = torch.from_numpy(val_cond_np).unsqueeze(0).to(device)
+    t_val_real_mel = torch.from_numpy(v_rm).unsqueeze(0).to(device)
+    t_real_mean = torch.from_numpy(real_mean).unsqueeze(0).to(device)
+    t_real_std = torch.from_numpy(real_std).unsqueeze(0).to(device)
+    val_vtl_mel_l1 = float(F.l1_loss(torch.from_numpy(v_vm), torch.from_numpy(v_rm)).item())
+
+    ds = FlowAblationDataset(all_items, real_mean, real_std, vtl_mean, vtl_std, c33_mean, c33_std, seg_frames=args.seg_frames, has_d4c=use_d4c)
+    loader = DataLoader(ds, batch_size=args.batch_size, shuffle=True, drop_last=True, num_workers=0)
+
+    net_raw = FlowMelNet(mel_dim=N_MELS, cond_dim=N_MELS + 33, dim=512, n_layers=12).to(device)
+    net_ema = FlowMelNet(mel_dim=N_MELS, cond_dim=N_MELS + 33, dim=512, n_layers=12).to(device).eval()
+    net_ema.load_state_dict(net_raw.state_dict())
+
+    opt = torch.optim.AdamW(net_raw.parameters(), lr=args.lr, betas=(0.9, 0.99), weight_decay=1e-4)
+    warmup_ep = 20
+
+    def lr_lambda(ep_idx):
+        if ep_idx < warmup_ep:
+            return float(ep_idx + 1) / float(max(1, warmup_ep))
+        prog = float(ep_idx - warmup_ep) / float(max(1, args.epochs - warmup_ep))
+        return 0.08 + 0.92 * 0.5 * (1.0 + math.cos(math.pi * min(1.0, prog)))
+
+    sched = torch.optim.lr_scheduler.LambdaLR(opt, lr_lambda)
+    scaler = torch.amp.GradScaler("cuda", enabled=(use_cuda and not use_bf16))
+
+    train_hist, val_epochs, val_mel_hist = [], [], []
+    completed_ep = 0
+
+    print(f"=== FAZ 2: Flow v2.3 ({args.mode}) Sifirdan Egitim (hedef={args.epochs} ep, cap={args.max_minutes} dk) ===", flush=True)
+    for ep in range(1, args.epochs + 1):
+        net_raw.train()
+        ep_cfm, ep_grad, ep_mod, ep_harm, steps = 0.0, 0.0, 0.0, 0.0, 0
+        aux_ramp = min(1.0, max(0.0, float(ep - args.aux_start_ep) / float(max(1, args.aux_ramp_ep))))
+
+        for x1, cond, r_h5 in loader:
+            x1 = x1.to(device)
+            cond = cond.to(device)
+            if use_d4c:
+                r_h5 = r_h5.to(device)
+            B = x1.shape[0]
+
+            if args.p_uncond > 0.0:
+                drop_mask = (torch.rand(B, 1, 1, device=device) < args.p_uncond).to(cond.dtype)
+                cond_in = cond * (1.0 - drop_mask)
+                cond_ok = (1.0 - drop_mask.view(B))
+            else:
+                cond_in = cond
+                cond_ok = torch.ones(B, device=device)
+
+            t = torch.sigmoid(torch.randn(B, device=device) * 0.8)
+            t_view = t.view(B, 1, 1)
+            x0 = torch.randn_like(x1)
+            x_t = (1.0 - (1.0 - SIGMA_MIN) * t_view) * x0 + t_view * x1
+            u_t = x1 - (1.0 - SIGMA_MIN) * x0
+
+            with torch.amp.autocast("cuda", dtype=amp_dtype, enabled=use_cuda):
+                v_pred = net_raw(x_t, t, cond_in)
+                loss_cfm = F.mse_loss(v_pred, u_t) + 0.25 * F.l1_loss(v_pred, u_t)
+                loss = loss_cfm
+                lg_v, lm_v, lh_v = 0.0, 0.0, 0.0
+
+                if aux_ramp > 0.0:
+                    w_t = torch.clamp((t - 0.35) / 0.65, 0.0, 1.0).pow(2) * cond_ok
+                    w_sum = w_t.sum()
+                    if w_sum > 1e-4:
+                        x1_hat_norm = x_t + (1.0 - t_view) * v_pred
+                        x1_hat_mel = x1_hat_norm * t_real_std + t_real_mean
+                        x1_real_mel = x1 * t_real_std + t_real_mean
+
+                        if args.w_grad > 0.0:
+                            df_h = x1_hat_mel[:, 1:, :] - x1_hat_mel[:, :-1, :]
+                            df_r = x1_real_mel[:, 1:, :] - x1_real_mel[:, :-1, :]
+                            dt_h = x1_hat_mel[:, :, 1:] - x1_hat_mel[:, :, :-1]
+                            dt_r = x1_real_mel[:, :, 1:] - x1_real_mel[:, :, :-1]
+                            pb_g = (df_h - df_r).abs().mean(dim=(1, 2)) + 0.5 * (dt_h - dt_r).abs().mean(dim=(1, 2))
+                            l_g = (pb_g * w_t).sum() / w_sum
+                            loss = loss + (aux_ramp * args.w_grad) * l_g
+                            lg_v = float(l_g.item())
+
+                        if args.w_mod > 0.0:
+                            pb_m = mod_loss_fn(x1_hat_mel, x1_real_mel)
+                            l_m = (pb_m * w_t).sum() / w_sum
+                            loss = loss + (aux_ramp * args.w_mod) * l_m
+                            lm_v = float(l_m.item())
+
+                        if use_d4c and harm_judge is not None and args.w_harm > 0.0:
+                            with torch.no_grad():
+                                soft_h = harm_judge(x1_real_mel)
+                                tgt_h = 0.5 * r_h5 + 0.5 * soft_h
+                            pr_h = harm_judge(x1_hat_mel)
+                            pb_h = (pr_h - tgt_h).abs().mean(dim=(1, 2))
+                            l_h = (pb_h * w_t).sum() / w_sum
+                            loss = loss + (aux_ramp * args.w_harm) * l_h
+                            lh_v = float(l_h.item())
+
+            if not torch.isfinite(loss):
+                raise RuntimeError(f"NaN/Inf tespit edildi! Epoch {ep}")
+
+            opt.zero_grad(set_to_none=True)
+            if scaler.is_enabled():
+                scaler.scale(loss).backward()
+                scaler.unscale_(opt)
+                torch.nn.utils.clip_grad_norm_(net_raw.parameters(), 1.0)
+                scaler.step(opt)
+                scaler.update()
+            else:
+                loss.backward()
+                torch.nn.utils.clip_grad_norm_(net_raw.parameters(), 1.0)
+                opt.step()
+
+            update_ema(net_ema, net_raw, decay=0.999 if ep > 30 else 0.98)
+            ep_cfm += float(loss_cfm.item())
+            ep_grad += lg_v
+            ep_mod += lm_v
+            ep_harm += lh_v
+            steps += 1
+
+        sched.step()
+        completed_ep = ep
+        train_hist.append(ep_cfm / max(1, steps))
+
+        if ep == 1 or ep % 100 == 0 or ep == args.epochs:
+            net_ema.eval()
+            with torch.no_grad():
+                pred_n = sample_ode_midpoint(net_ema, t_val_cond, steps=args.ode_steps, cfg_scale=1.0, sway_coef=args.sway_coef, seed=42)
+                pred_mel = pred_n * t_real_std + t_real_mean
+                vmel_l1 = float(F.l1_loss(pred_mel, t_val_real_mel).item())
+                val_epochs.append(ep)
+                val_mel_hist.append(vmel_l1)
+            el_m = (time.time() - t0) / 60.0
+            print(
+                f"Ep {ep:4d}/{args.epochs} | CFM={ep_cfm/steps:.4f} | Grad={ep_grad/steps:.3f} | "
+                f"Mod={ep_mod/steps:.3f} | Harm={ep_harm/steps:.3f} | ramp={aux_ramp:.2f} | "
+                f"ValMel100={vmel_l1:.4f} | {el_m:.1f} dk",
+                flush=True,
+            )
+
+        if (time.time() - t0) / 60.0 >= args.max_minutes:
+            print(f"Sure sinirina ulasildi ({args.max_minutes} dk), Ep {ep}'te temiz kapanis yapiliyor.", flush=True)
+            break
+
+    # Final BigVGAN v2 sentezi (CFG 1.0 & 1.15)
+    bigvgan_model = bigvgan_model.to(device).eval()
+    net_ema.eval()
+    cfg_results = {}
+    best_cfg, best_l1, best_wav = 1.0, 999.0, None
+    with torch.no_grad():
+        for cfg in (1.0, 1.15):
+            pred_n = sample_ode_midpoint(net_ema, t_val_cond, steps=args.ode_steps, cfg_scale=cfg, sway_coef=args.sway_coef, seed=42)
+            pred_mel = pred_n * t_real_std + t_real_mean
+            l1_v = float(F.l1_loss(pred_mel, t_val_real_mel).item())
+            cfg_results[str(cfg)] = round(l1_v, 4)
+            wav_g = bigvgan_model(pred_mel).squeeze().cpu().numpy().astype(np.float32)
+            if l1_v < best_l1:
+                best_l1, best_cfg, best_wav = l1_v, cfg, wav_g
+        oracle_wav = bigvgan_model(t_val_real_mel).squeeze().cpu().numpy().astype(np.float32)
+
+    L_min = min(len(val_real_wav), len(best_wav), len(oracle_wav))
+    val_real_wav, best_wav, oracle_wav = val_real_wav[:L_min], best_wav[:L_min], oracle_wav[:L_min]
+
+    write_wav_24k(os.path.join(args.out_dir, "val_orijinal.wav"), val_real_wav)
+    write_wav_24k(os.path.join(args.out_dir, "val_flow_bigvgan.wav"), best_wav)
+    write_wav_24k(os.path.join(args.out_dir, "val_bigvgan_oracle.wav"), oracle_wav)
+
+    with torch.no_grad():
+        post_mel = get_mel_spectrogram(torch.from_numpy(best_wav).unsqueeze(0).to(device), h)
+        real_mel_c = get_mel_spectrogram(torch.from_numpy(val_real_wav).unsqueeze(0).to(device), h)
+        Tm = min(post_mel.shape[-1], real_mel_c.shape[-1])
+        post_bv_l1 = float(F.l1_loss(post_mel[:, :, :Tm], real_mel_c[:, :, :Tm]).item())
+        mrstft_v = mr_stft_loss(torch.from_numpy(best_wav).unsqueeze(0).to(device), torch.from_numpy(val_real_wav).unsqueeze(0).to(device))
+
+    diag = full_acoustic_report(val_real_wav, best_wav)
+
+    ckpt_path = os.path.join(args.out_dir, "flow_mel_gen.pt")
+    torch.save({
+        "model": net_ema.state_dict(),
+        "real_mean": real_mean, "real_std": real_std,
+        "vtl_mean": vtl_mean, "vtl_std": vtl_std,
+        "c33_mean": c33_mean, "c33_std": c33_std,
+        "epochs_completed": completed_ep,
+        "best_cfg": best_cfg,
+        "mode": args.mode,
+    }, ckpt_path)
+    ckpt_mb = round(os.path.getsize(ckpt_path) / (1024 * 1024), 2)
+
+    fig, axes = plt.subplots(1, 2, figsize=(12, 4.4))
+    fig.suptitle(f"Flow v2.3 [{args.mode}] (Ep {completed_ep}) — Mel100={best_l1:.4f} | MR-STFT={mrstft_v:.4f}", fontsize=12, fontweight="bold")
+    axes[0].plot(range(1, len(train_hist) + 1), train_hist, color="#2563eb", lw=1.6)
+    axes[0].set_title("CFM Train Loss")
+    axes[0].set_xlabel("Epoch")
+    axes[0].grid(alpha=0.3)
+    axes[1].plot(val_epochs, val_mel_hist, marker="o", color="#10b981", lw=1.8)
+    axes[1].set_title("Val 100-Band Mel L1")
+    axes[1].set_xlabel("Epoch")
+    axes[1].grid(alpha=0.3)
+    plt.tight_layout()
+    plt.savefig(os.path.join(args.out_dir, "step3_flow_grafik.png"), dpi=140)
+    plt.close()
+
+    tr_now = (datetime.datetime.now(datetime.timezone.utc) + datetime.timedelta(hours=3)).strftime("%H:%M:%S (TR)")
+    summary = {
+        "version": f"Flow Matching v2.3 [{args.mode}] + BigVGAN v2",
+        "mode": args.mode,
+        "gpu": gpu_name,
+        "params_m": round(sum(p.numel() for p in net_raw.parameters()) / 1e6, 2),
+        "epochs_completed": completed_ep,
+        "aux_weights": {"w_grad": args.w_grad, "w_mod": args.w_mod, "w_harm": args.w_harm if use_d4c else 0.0},
+        "harm_judge_val_mae": round(harm_val_mae, 4) if harm_val_mae is not None else None,
+        "harm_judge_val_vuv_acc_pct": round(harm_val_vuv, 2) if harm_val_vuv is not None else None,
+        "val_clip": os.path.basename(val_file),
+        "val_vtl_mel_l1": round(val_vtl_mel_l1, 4),
+        "val_flow_mel_l1": round(best_l1, 4),
+        "val_post_bigvgan_mel_l1": round(post_bv_l1, 4),
+        "val_mrstft": round(mrstft_v, 4),
+        "best_cfg": best_cfg,
+        "cfg_mel_l1": cfg_results,
+        "diag": diag,
+        "ckpt_mb": ckpt_mb,
+        "elapsed_min": round((time.time() - t0) / 60.0, 1),
+        "timestamp": tr_now,
+    }
+    with open(os.path.join(args.out_dir, "step3_flow_summary.json"), "w", encoding="utf-8") as f:
+        json.dump(summary, f, ensure_ascii=False, indent=2)
+    print(f"=== FLOW v2.3 [{args.mode}] TAMAMLANDI ===", flush=True)
+    print(json.dumps(summary, ensure_ascii=False, indent=2), flush=True)
+
+
+if __name__ == "__main__":
+    main()
