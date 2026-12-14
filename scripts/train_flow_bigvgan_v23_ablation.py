@@ -74,31 +74,85 @@ class DualScaleModulationLoss(nn.Module):
         return 0.5 * (l32 + l64)
 
 
+class SEConvBlock(nn.Module):
+    """Dilated Residual Conv1d + Squeeze-and-Excitation kanal dikkati."""
+    def __init__(self, dim: int, dilation: int, dropout: float = 0.08):
+        super().__init__()
+        self.conv1 = nn.Conv1d(dim, dim, kernel_size=5, padding=2 * dilation, dilation=dilation)
+        self.gn1 = nn.GroupNorm(8, dim)
+        self.conv2 = nn.Conv1d(dim, dim, kernel_size=3, padding=1)
+        self.gn2 = nn.GroupNorm(8, dim)
+        self.drop = nn.Dropout(dropout)
+        self.se = nn.Sequential(
+            nn.AdaptiveAvgPool1d(1),
+            nn.Conv1d(dim, dim // 4, kernel_size=1),
+            nn.GELU(),
+            nn.Conv1d(dim // 4, dim, kernel_size=1),
+            nn.Sigmoid(),
+        )
+
+    def forward(self, x: torch.Tensor) -> torch.Tensor:
+        h = F.gelu(self.gn1(self.conv1(x)))
+        h = self.drop(h)
+        h = F.gelu(self.gn2(self.conv2(h)))
+        h = h * self.se(h)
+        return x + h
+
+
 class Mel100ToHarmonicityNet(nn.Module):
     """
-    Dogrudan 100-bant BigVGAN Mel -> 5 kanalli Bant Bazli Harmoniklik Hakemi:
-      ch 0..3: 4 frekans bandinda (0-1k, 1-2.5k, 2.5-5k, 5-8k) harmoniklik = 1 - aperiodicity (0=gurultu, 1=saf harmonik)
-      ch 4:    genel sesli kare (voiced 0/1)
+    Yuksek Dogruluklu 100-Bant BigVGAN Mel -> 5 Kanalli Bant Bazli Harmoniklik Hakemi:
+      - Dahili Mel normalizasyonu + frekans-ekseni turevi (harmonik tarak keskinligi) + zaman turevi (300 ch)
+      - 6 bloklu derin SE-Dilated ResNet (dim=256, d=1,2,4,8,1,2)
+      - 2 katmanli Pre-Norm Transformer Encoder (cift yonlu tum-klip baglami, eval() modunda %100 turevlenebilir)
+      - Cikti: ch 0..3 = 4 bant harmoniklik (0-1k, 1-2.5k, 2.5-5k, 5-8k Hz), ch 4 = voiced (0/1)
     """
-    def __init__(self, in_dim: int = N_MELS, dim: int = 128, out_dim: int = 5):
+    def __init__(self, in_dim: int = N_MELS, dim: int = 256, out_dim: int = 5):
         super().__init__()
-        self.in_proj = nn.Conv1d(in_dim, dim, kernel_size=5, padding=2)
+        self.register_buffer("mel_mean", torch.zeros(1, in_dim, 1))
+        self.register_buffer("mel_std", torch.ones(1, in_dim, 1))
+        self.in_proj = nn.Sequential(
+            nn.Conv1d(in_dim * 3, dim, kernel_size=5, padding=2),
+            nn.GroupNorm(8, dim),
+            nn.GELU(),
+        )
         self.blocks = nn.ModuleList([
-            nn.Sequential(
-                nn.Conv1d(dim, dim, kernel_size=5, padding=2 * d, dilation=d),
-                nn.GroupNorm(8, dim),
-                nn.GELU(),
-                nn.Conv1d(dim, dim, kernel_size=1),
-            )
-            for d in (1, 2, 4)
+            SEConvBlock(dim, dilation=d, dropout=0.08)
+            for d in (1, 2, 4, 8, 1, 2)
         ])
-        self.head = nn.Conv1d(dim, out_dim, kernel_size=1)
+        enc_layer = nn.TransformerEncoderLayer(
+            d_model=dim, nhead=8, dim_feedforward=dim * 4,
+            dropout=0.08, activation="gelu", batch_first=True, norm_first=True,
+        )
+        self.transformer = nn.TransformerEncoder(enc_layer, num_layers=2)
+        self.out_norm = nn.GroupNorm(8, dim)
+        self.head = nn.Sequential(
+            nn.Conv1d(dim, dim // 2, kernel_size=1),
+            nn.GELU(),
+            nn.Conv1d(dim // 2, out_dim, kernel_size=1),
+        )
+
+    def set_norm(self, mean_np: np.ndarray, std_np: np.ndarray):
+        self.mel_mean.copy_(torch.from_numpy(mean_np.astype(np.float32)).view(1, -1, 1))
+        self.mel_std.copy_(torch.from_numpy(std_np.astype(np.float32)).view(1, -1, 1))
+
+    def forward_logits(self, mel100: torch.Tensor) -> torch.Tensor:
+        x = (mel100 - self.mel_mean) / self.mel_std
+        # Frekans-ekseni turevi (harmonik tarak vs duz gurultu ayirimi)
+        df = F.pad(x[:, 1:, :] - x[:, :-1, :], (0, 0, 0, 1))
+        # Zaman-ekseni turevi (atak, patlamali ve surtunmeli gecisler)
+        dt = F.pad(x[:, :, 1:] - x[:, :, :-1], (0, 1))
+        feat = torch.cat([x, df, dt], dim=1)  # [B, 300, T]
+        h = self.in_proj(feat)
+        for blk in self.blocks:
+            h = blk(h)
+        # Transformer baglami [B, T, D]
+        ht = self.transformer(h.transpose(1, 2)).transpose(1, 2)
+        h = F.gelu(self.out_norm(h + ht))
+        return self.head(h)  # [B, 5, T] ham logit
 
     def forward(self, mel100: torch.Tensor) -> torch.Tensor:
-        h = F.gelu(self.in_proj(mel100))
-        for blk in self.blocks:
-            h = h + blk(h)
-        return torch.sigmoid(self.head(h))  # [B, 5, T] in [0, 1]
+        return torch.sigmoid(self.forward_logits(mel100))
 
 
 def _pyworld_d4c_worker(fp: str):
@@ -220,52 +274,141 @@ class FlowAblationDataset(Dataset):
         return torch.from_numpy(x1), torch.from_numpy(cond), h5_t
 
 
-def train_harmonicity_judge(train_items, val_item, device, use_cuda, amp_dtype, out_dir, epochs=30):
+def train_harmonicity_judge(all_items, val_item, real_mean, real_std, device, use_cuda, amp_dtype, out_dir, epochs=100):
     t0 = time.time()
-    print(f"=== FAZ 1: Dogrudan 100-Bant Mel100ToHarmonicityNet (d4c) Egitimi ({epochs} ep) ===", flush=True)
-    ds_h = Harm100Dataset(train_items, seg_frames=256)
+    # 20 gorulmemis kliplik gercek genelleme dogrulama seti (19 sabit ayrik klip + val_item)
+    n_hold = min(19, max(5, len(all_items) // 30))
+    rng = random.Random(1234)
+    idxs = list(range(len(all_items)))
+    rng.shuffle(idxs)
+    hold_set = set(idxs[:n_hold])
+    j_train = [all_items[i] for i in range(len(all_items)) if i not in hold_set]
+    j_val = [all_items[i] for i in range(len(all_items)) if i in hold_set] + [val_item]
+
+    judge = Mel100ToHarmonicityNet(in_dim=N_MELS, dim=256, out_dim=5).to(device)
+    judge.set_norm(real_mean, real_std)
+    judge_ema = Mel100ToHarmonicityNet(in_dim=N_MELS, dim=256, out_dim=5).to(device).eval()
+    judge_ema.load_state_dict(judge.state_dict())
+    n_params_m = sum(p.numel() for p in judge.parameters()) / 1e6
+    print(
+        f"=== FAZ 1: Yuksek Dogruluklu Mel100ToHarmonicityNet ({n_params_m:.2f}M param, "
+        f"{len(j_train)} egitim / {len(j_val)} gorulmemis val klip, {epochs} ep) ===",
+        flush=True,
+    )
+
+    ds_h = Harm100Dataset(j_train, seg_frames=256)
     ld_h = DataLoader(ds_h, batch_size=64, shuffle=True, drop_last=True, num_workers=0)
-    judge = Mel100ToHarmonicityNet(in_dim=N_MELS, dim=128, out_dim=5).to(device)
-    opt = torch.optim.AdamW(judge.parameters(), lr=1.5e-3, weight_decay=1e-4)
-    sched = torch.optim.lr_scheduler.CosineAnnealingLR(opt, T_max=epochs)
+    opt = torch.optim.AdamW(judge.parameters(), lr=1.0e-3, weight_decay=2e-4)
+    warmup = 5
+    def j_lr(e):
+        if e < warmup:
+            return float(e + 1) / float(warmup)
+        p = float(e - warmup) / float(max(1, epochs - warmup))
+        return 0.03 + 0.97 * 0.5 * (1.0 + math.cos(math.pi * min(1.0, p)))
+    sched = torch.optim.lr_scheduler.LambdaLR(opt, j_lr)
+    scaler = torch.amp.GradScaler("cuda", enabled=(use_cuda and amp_dtype == torch.float16))
 
-    v_rm = torch.from_numpy(val_item[0].astype(np.float32)).unsqueeze(0).to(device)
-    v_rh5 = val_item[3].astype(np.float32)
+    def eval_judge(model):
+        model.eval()
+        band_abs = np.zeros(4, dtype=np.float64)
+        band_n = 0
+        all_p4, all_t4 = [], []
+        tp = fp = fn = tn = 0
+        with torch.no_grad():
+            for it in j_val:
+                vm = torch.from_numpy(it[0].astype(np.float32)).unsqueeze(0).to(device)
+                th5 = it[3].astype(np.float32)
+                with torch.amp.autocast("cuda", dtype=amp_dtype, enabled=use_cuda):
+                    pr = model(vm)[0].float().cpu().numpy()
+                band_abs += np.abs(pr[:4] - th5[:4]).sum(axis=1)
+                band_n += th5.shape[1]
+                all_p4.append(pr[:4].reshape(-1))
+                all_t4.append(th5[:4].reshape(-1))
+                pv = (pr[4] >= 0.5)
+                tv = (th5[4] >= 0.5)
+                tp += int(np.sum(pv & tv))
+                fp += int(np.sum(pv & (~tv)))
+                fn += int(np.sum((~pv) & tv))
+                tn += int(np.sum((~pv) & (~tv)))
+        band_mae = (band_abs / max(1, band_n)).tolist()
+        mean_mae = float(np.mean(band_mae))
+        p_cat = np.concatenate(all_p4)
+        t_cat = np.concatenate(all_t4)
+        corr = float(np.corrcoef(p_cat, t_cat)[0, 1]) if np.std(p_cat) > 1e-6 else 0.0
+        v_acc = 100.0 * (tp + tn) / max(1, tp + tn + fp + fn)
+        v_f1 = 100.0 * (2 * tp) / max(1, 2 * tp + fp + fn)
+        return mean_mae, band_mae, corr, v_acc, v_f1
 
-    best_mae, best_vuv_acc, best_state = 999.0, 0.0, None
+    best_mae, best_metrics, best_state = 999.0, {}, None
     for ep in range(1, epochs + 1):
         judge.train()
         for mel, h5 in ld_h:
             mel, h5 = mel.to(device), h5.to(device)
+            # Hafif Mel gurultu artirimi (Flow'un urettigi hafif kusurlu Mel'lere dayaniklilik)
+            if random.random() < 0.30:
+                mel = mel + torch.randn_like(mel) * 0.05
             with torch.amp.autocast("cuda", dtype=amp_dtype, enabled=use_cuda):
-                pred = judge(mel)
-                loss = F.l1_loss(pred[:, :4, :], h5[:, :4, :]) + 0.5 * F.binary_cross_entropy(pred[:, 4, :].clamp(1e-5, 1 - 1e-5), h5[:, 4, :])
+                logits = judge.forward_logits(mel)
+                pred_h4 = torch.sigmoid(logits[:, :4, :])
+                tgt_h4 = h5[:, :4, :]
+                l_band = F.l1_loss(pred_h4, tgt_h4) + 0.5 * F.smooth_l1_loss(pred_h4, tgt_h4, beta=0.05)
+                l_dt = F.l1_loss(pred_h4[:, :, 1:] - pred_h4[:, :, :-1], tgt_h4[:, :, 1:] - tgt_h4[:, :, :-1])
+                l_vuv = F.binary_cross_entropy_with_logits(logits[:, 4, :], h5[:, 4, :])
+                loss = l_band + 0.25 * l_dt + 0.35 * l_vuv
             opt.zero_grad(set_to_none=True)
-            loss.backward()
-            torch.nn.utils.clip_grad_norm_(judge.parameters(), 1.0)
-            opt.step()
+            if scaler.is_enabled():
+                scaler.scale(loss).backward()
+                scaler.unscale_(opt)
+                torch.nn.utils.clip_grad_norm_(judge.parameters(), 1.0)
+                scaler.step(opt)
+                scaler.update()
+            else:
+                loss.backward()
+                torch.nn.utils.clip_grad_norm_(judge.parameters(), 1.0)
+                opt.step()
+            update_ema(judge_ema, judge, decay=0.992 if ep > 10 else 0.95)
         sched.step()
 
         if ep % 5 == 0 or ep == epochs:
-            judge.eval()
-            with torch.no_grad():
-                pr = judge(v_rm)[0].cpu().numpy()
-                mae = float(np.mean(np.abs(pr[:4] - v_rh5[:4])))
-                v_acc = 100.0 * float(np.mean((pr[4] >= 0.5) == (v_rh5[4] >= 0.5)))
-                if mae < best_mae:
-                    best_mae, best_vuv_acc = mae, v_acc
-                    best_state = {k: v.detach().cpu().clone() for k, v in judge.state_dict().items()}
-                if ep % 10 == 0 or ep == epochs:
-                    print(f"  Harm100 Ep {ep:2d}/{epochs} | RealHarmMAE={mae:.4f} | RealVUVAcc={v_acc:.2f}%", flush=True)
+            mae, b_mae, corr, v_acc, v_f1 = eval_judge(judge_ema)
+            if mae < best_mae:
+                best_mae = mae
+                best_metrics = {
+                    "val_harm_mae": round(mae, 4),
+                    "val_band_mae": {
+                        "0_1k": round(b_mae[0], 4),
+                        "1_2p5k": round(b_mae[1], 4),
+                        "2p5_5k": round(b_mae[2], 4),
+                        "5_8k": round(b_mae[3], 4),
+                    },
+                    "val_harm_corr": round(corr, 4),
+                    "val_real_vuv_acc_pct": round(v_acc, 2),
+                    "val_real_vuv_f1_pct": round(v_f1, 2),
+                    "val_clips": len(j_val),
+                    "best_ep": ep,
+                }
+                best_state = {k: v.detach().cpu().clone() for k, v in judge_ema.state_dict().items()}
+            if ep % 10 == 0 or ep == epochs:
+                print(
+                    f"  Harm100 Ep {ep:3d}/{epochs} | 20-Klip MAE={mae:.4f} (r={corr:.4f}) | "
+                    f"Bantlar=[{b_mae[0]:.3f},{b_mae[1]:.3f},{b_mae[2]:.3f},{b_mae[3]:.3f}] | "
+                    f"VUV Acc={v_acc:.2f}% F1={v_f1:.2f}%",
+                    flush=True,
+                )
 
-    judge.load_state_dict(best_state)
-    judge.eval()
-    for p in judge.parameters():
+    judge_ema.load_state_dict(best_state)
+    judge_ema.eval()
+    for p in judge_ema.parameters():
         p.requires_grad_(False)
-    torch.save({"model": best_state, "val_harm_mae": round(best_mae, 4), "val_real_vuv_acc_pct": round(best_vuv_acc, 2)},
-               os.path.join(out_dir, "mel100_harm_judge.pt"))
-    print(f"Mel100ToHarmonicityNet hazir! RealHarmMAE={best_mae:.4f} | RealVUVAcc={best_vuv_acc:.2f}% ({time.time() - t0:.1f} sn)", flush=True)
-    return judge, best_mae, best_vuv_acc
+    torch.save({"model": best_state, **best_metrics}, os.path.join(out_dir, "mel100_harm_judge.pt"))
+    print(
+        f"Yuksek Dogruluklu Mel100ToHarmonicityNet hazir! ({time.time() - t0:.1f} sn) | "
+        f"MAE={best_metrics['val_harm_mae']:.4f} | r={best_metrics['val_harm_corr']:.4f} | "
+        f"VUV={best_metrics['val_real_vuv_acc_pct']:.2f}% (F1={best_metrics['val_real_vuv_f1_pct']:.2f}%) | "
+        f"Bantlar={best_metrics['val_band_mae']}",
+        flush=True,
+    )
+    return judge_ema, best_metrics
 
 
 def main():
@@ -383,10 +526,10 @@ def main():
     c33_std = np.maximum(np.sqrt(np.maximum(sum_c2 / total_fr - c33_mean ** 2, 1e-6)), 1e-2).astype(np.float32)
     print(f"Mel100 on-hazirlik bitti: {len(all_items)} egitim + 1 val ({time.time() - t_prep:.1f} sn)", flush=True)
 
-    harm_judge, harm_val_mae, harm_val_vuv = None, None, None
+    harm_judge, harm_metrics = None, None
     if use_d4c:
-        harm_judge, harm_val_mae, harm_val_vuv = train_harmonicity_judge(
-            all_items, val_item, device, use_cuda, amp_dtype, args.out_dir, epochs=30
+        harm_judge, harm_metrics = train_harmonicity_judge(
+            all_items, val_item, real_mean, real_std, device, use_cuda, amp_dtype, args.out_dir, epochs=100
         )
 
     mod_loss_fn = DualScaleModulationLoss().to(device)
@@ -423,6 +566,7 @@ def main():
     train_hist, val_epochs, val_mel_hist = [], [], []
     completed_ep = 0
 
+    t_flow0 = time.time()
     print(f"=== FAZ 2: Flow v2.3 ({args.mode}) Sifirdan Egitim (hedef={args.epochs} ep, cap={args.max_minutes} dk) ===", flush=True)
     for ep in range(1, args.epochs + 1):
         net_raw.train()
@@ -532,7 +676,7 @@ def main():
                 flush=True,
             )
 
-        if (time.time() - t0) / 60.0 >= args.max_minutes:
+        if (time.time() - t_flow0) / 60.0 >= args.max_minutes:
             print(f"Sure sinirina ulasildi ({args.max_minutes} dk), Ep {ep}'te temiz kapanis yapiliyor.", flush=True)
             break
 
@@ -602,8 +746,9 @@ def main():
         "params_m": round(sum(p.numel() for p in net_raw.parameters()) / 1e6, 2),
         "epochs_completed": completed_ep,
         "aux_weights": {"w_grad": args.w_grad, "w_mod": args.w_mod, "w_harm": args.w_harm if use_d4c else 0.0},
-        "harm_judge_val_mae": round(harm_val_mae, 4) if harm_val_mae is not None else None,
-        "harm_judge_val_vuv_acc_pct": round(harm_val_vuv, 2) if harm_val_vuv is not None else None,
+        "harm_judge_val_mae": harm_metrics["val_harm_mae"] if harm_metrics is not None else None,
+        "harm_judge_val_vuv_acc_pct": harm_metrics["val_real_vuv_acc_pct"] if harm_metrics is not None else None,
+        "harm_judge_metrics": harm_metrics,
         "val_clip": os.path.basename(val_file),
         "val_vtl_mel_l1": round(val_vtl_mel_l1, 4),
         "val_flow_mel_l1": round(best_l1, 4),
