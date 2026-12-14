@@ -434,6 +434,9 @@ def main():
     parser.add_argument("--aux-ramp-ep", type=int, default=80)
     parser.add_argument("--max-minutes", type=float, default=26.0)
     parser.add_argument("--resume-ckpt", default="")
+    parser.add_argument("--resume-harm-ckpt", default="")
+    parser.add_argument("--d4c-pcgrad", action="store_true")
+    parser.add_argument("--d4c-conf-tau", type=float, default=0.06)
     parser.add_argument("--drive-backup-folder", default="")
     parser.add_argument("--backup-every-ep", type=int, default=200)
     args = parser.parse_args()
@@ -531,9 +534,24 @@ def main():
 
     harm_judge, harm_metrics = None, None
     if use_d4c:
-        harm_judge, harm_metrics = train_harmonicity_judge(
-            all_items, val_item, real_mean, real_std, device, use_cuda, amp_dtype, args.out_dir, epochs=100
-        )
+        if args.resume_harm_ckpt and os.path.isfile(args.resume_harm_ckpt):
+            hck = torch.load(args.resume_harm_ckpt, map_location=device, weights_only=False)
+            harm_judge = Mel100ToHarmonicityNet(in_dim=N_MELS, dim=256, out_dim=5).to(device)
+            harm_judge.load_state_dict(hck["model"])
+            harm_judge.eval()
+            for p in harm_judge.parameters():
+                p.requires_grad_(False)
+            harm_metrics = {k: v for k, v in hck.items() if k != "model"}
+            torch.save(hck, os.path.join(args.out_dir, "mel100_harm_judge.pt"))
+            print(
+                f"Hazir Harmoniklik Hakemi yuklendi: {args.resume_harm_ckpt} | "
+                f"MAE={harm_metrics.get('val_harm_mae')} | VUV={harm_metrics.get('val_real_vuv_acc_pct')}%",
+                flush=True,
+            )
+        else:
+            harm_judge, harm_metrics = train_harmonicity_judge(
+                all_items, val_item, real_mean, real_std, device, use_cuda, amp_dtype, args.out_dir, epochs=100
+            )
 
     mod_loss_fn = DualScaleModulationLoss().to(device)
 
@@ -581,9 +599,11 @@ def main():
 
     t_flow0 = time.time()
     print(f"=== FAZ 2: Flow v2.3 ({args.mode}) Egitim (Ep {start_ep + 1}..{args.epochs}, cap={args.max_minutes} dk) ===", flush=True)
+    pcgrad_conflicts_total, pcgrad_steps_total = 0, 0
     for ep in range(start_ep + 1, args.epochs + 1):
         net_raw.train()
         ep_cfm, ep_grad, ep_mod, ep_harm, steps = 0.0, 0.0, 0.0, 0.0, 0
+        ep_pcg_conf, ep_pcg_tot = 0, 0
         aux_ramp = min(1.0, max(0.0, float(ep - args.aux_start_ep) / float(max(1, args.aux_ramp_ep))))
 
         for x1, cond, r_h5 in loader:
@@ -637,21 +657,75 @@ def main():
                             loss = loss + (aux_ramp * args.w_mod) * l_m
                             lm_v = float(l_m.item())
 
+                        loss_harm_eff = None
                         if use_d4c and harm_judge is not None and args.w_harm > 0.0:
                             with torch.no_grad():
                                 soft_h = harm_judge(x1_real_mel)
-                                tgt_h = 0.5 * r_h5 + 0.5 * soft_h
                             pr_h = harm_judge(x1_hat_mel)
-                            pb_h = (pr_h - tgt_h).abs().mean(dim=(1, 2))
-                            l_h = (pb_h * w_t).sum() / w_sum
-                            loss = loss + (aux_ramp * args.w_harm) * l_h
-                            lh_v = float(l_h.item())
+                            if args.d4c_pcgrad:
+                                # Madde 1: Gercek-Mel oz-tutarlilik guven maskesi w_conf = exp(-|soft_h - r_h5| / tau)
+                                err_real = (soft_h - r_h5).abs().mean(dim=1)  # [B, T]
+                                w_conf = torch.exp(-err_real / max(1e-4, args.d4c_conf_tau))
+                                frame_err = (pr_h - r_h5).abs().mean(dim=1)   # [B, T]
+                                pb_h = (frame_err * w_conf).sum(dim=1) / w_conf.sum(dim=1).clamp_min(1e-4)
+                                l_h = (pb_h * w_t).sum() / w_sum
+                                loss_harm_eff = (aux_ramp * args.w_harm) * l_h
+                                lh_v = float(l_h.item())
+                            else:
+                                tgt_h = 0.5 * r_h5 + 0.5 * soft_h
+                                pb_h = (pr_h - tgt_h).abs().mean(dim=(1, 2))
+                                l_h = (pb_h * w_t).sum() / w_sum
+                                loss = loss + (aux_ramp * args.w_harm) * l_h
+                                lh_v = float(l_h.item())
 
-            if not torch.isfinite(loss):
+            if not torch.isfinite(loss) or (args.d4c_pcgrad and "loss_harm_eff" in locals() and loss_harm_eff is not None and not torch.isfinite(loss_harm_eff)):
                 raise RuntimeError(f"NaN/Inf tespit edildi! Epoch {ep}")
 
+            use_pcg_now = (args.d4c_pcgrad and aux_ramp > 0.0 and "loss_harm_eff" in locals() and loss_harm_eff is not None)
             opt.zero_grad(set_to_none=True)
-            if scaler.is_enabled():
+            if use_pcg_now:
+                # Madde 3: PCGrad — hakem gradyani ana (CFM+Grad+Mod) gradyaniyla celisiyorsa celisen bileseni kes
+                params = [p for p in net_raw.parameters() if p.requires_grad]
+                if scaler.is_enabled():
+                    scaler.scale(loss_harm_eff).backward(retain_graph=True)
+                else:
+                    loss_harm_eff.backward(retain_graph=True)
+                g_harm = [p.grad.detach().clone() if p.grad is not None else None for p in params]
+                opt.zero_grad(set_to_none=True)
+                if scaler.is_enabled():
+                    scaler.scale(loss).backward()
+                else:
+                    loss.backward()
+                dot = torch.zeros((), device=device, dtype=torch.float32)
+                norm_b2 = torch.zeros((), device=device, dtype=torch.float32)
+                for p, gh in zip(params, g_harm):
+                    if p.grad is not None and gh is not None:
+                        gb32 = p.grad.float()
+                        gh32 = gh.float()
+                        dot += (gh32 * gb32).sum()
+                        norm_b2 += (gb32 * gb32).sum()
+                ep_pcg_tot += 1
+                pcgrad_steps_total += 1
+                if dot.item() < 0.0 and norm_b2.item() > 1e-12:
+                    ep_pcg_conf += 1
+                    pcgrad_conflicts_total += 1
+                    coeff = (dot / (norm_b2 + 1e-12)).item()
+                    for p, gh in zip(params, g_harm):
+                        if p.grad is not None and gh is not None:
+                            p.grad.add_(gh - coeff * p.grad)
+                else:
+                    for p, gh in zip(params, g_harm):
+                        if p.grad is not None and gh is not None:
+                            p.grad.add_(gh)
+                if scaler.is_enabled():
+                    scaler.unscale_(opt)
+                    torch.nn.utils.clip_grad_norm_(net_raw.parameters(), 1.0)
+                    scaler.step(opt)
+                    scaler.update()
+                else:
+                    torch.nn.utils.clip_grad_norm_(net_raw.parameters(), 1.0)
+                    opt.step()
+            elif scaler.is_enabled():
                 scaler.scale(loss).backward()
                 scaler.unscale_(opt)
                 torch.nn.utils.clip_grad_norm_(net_raw.parameters(), 1.0)
@@ -661,6 +735,7 @@ def main():
                 loss.backward()
                 torch.nn.utils.clip_grad_norm_(net_raw.parameters(), 1.0)
                 opt.step()
+            loss_harm_eff = None
 
             update_ema(net_ema, net_raw, decay=0.999 if ep > 30 else 0.98)
             ep_cfm += float(loss_cfm.item())
@@ -685,7 +760,7 @@ def main():
             print(
                 f"Ep {ep:4d}/{args.epochs} | CFM={ep_cfm/steps:.4f} | Grad={ep_grad/steps:.3f} | "
                 f"Mod={ep_mod/steps:.3f} | Harm={ep_harm/steps:.3f} | ramp={aux_ramp:.2f} | "
-                f"ValMel100={vmel_l1:.4f} | {el_m:.1f} dk",
+                f"ValMel100={vmel_l1:.4f} | PCGradConf={100.0*ep_pcg_conf/max(1,ep_pcg_tot):.0f}% | {el_m:.1f} dk",
                 flush=True,
             )
 
@@ -776,6 +851,9 @@ def main():
         "params_m": round(sum(p.numel() for p in net_raw.parameters()) / 1e6, 2),
         "epochs_completed": completed_ep,
         "aux_weights": {"w_grad": args.w_grad, "w_mod": args.w_mod, "w_harm": args.w_harm if use_d4c else 0.0},
+        "d4c_pcgrad_enabled": bool(args.d4c_pcgrad),
+        "d4c_conf_tau": args.d4c_conf_tau if args.d4c_pcgrad else None,
+        "pcgrad_conflict_rate_pct": round(100.0 * pcgrad_conflicts_total / max(1, pcgrad_steps_total), 1) if args.d4c_pcgrad else None,
         "harm_judge_val_mae": harm_metrics["val_harm_mae"] if harm_metrics is not None else None,
         "harm_judge_val_vuv_acc_pct": harm_metrics["val_real_vuv_acc_pct"] if harm_metrics is not None else None,
         "harm_judge_metrics": harm_metrics,
