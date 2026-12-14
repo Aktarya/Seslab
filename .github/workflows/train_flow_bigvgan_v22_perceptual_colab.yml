@@ -294,9 +294,11 @@ jobs:
                   f"print(f'__META__ {{sz}} {{st}} {{alive}}', flush=True); "
                   f"print(data.decode('utf-8','replace'), end='', flush=True)"
               )
+              with open("/tmp/poll_v22.py", "w") as _pf:
+                  _pf.write(poll_code + "\n")
               try:
                   r = subprocess.run(
-                      ["timeout", "-k", "10", "120", "colab", "--auth=adc", "exec", "-s", "seslab-flow-v22", "--timeout", "90", "-c", poll_code],
+                      ["timeout", "-k", "10", "120", "colab", "--auth=adc", "exec", "-s", "seslab-flow-v22", "--timeout", "90", "-f", "/tmp/poll_v22.py"],
                       capture_output=True, text=True, timeout=135
                   )
               except subprocess.TimeoutExpired:
