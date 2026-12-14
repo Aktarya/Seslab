@@ -14,11 +14,23 @@ on:
         description: 'Egitim sure limiti (dk)'
         required: false
         default: '26.0'
+      epochs:
+        description: 'Hedef toplam epoch'
+        required: false
+        default: '1000'
+      resume_drive_folder:
+        description: 'Devam edilecek Drive model klasoru (bos ise sifirdan)'
+        required: false
+        default: ''
+      dst_drive_folder:
+        description: 'Kaydedilecek Drive klasoru (bos ise step3-flow-v23-<mode>)'
+        required: false
+        default: ''
 
 jobs:
   step3-flow-v23-ablation:
     runs-on: ubuntu-latest
-    timeout-minutes: 60
+    timeout-minutes: 240
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
@@ -33,6 +45,9 @@ jobs:
           GDRIVE_REFRESH_TOKEN: ${{ secrets.GDRIVE_REFRESH_TOKEN }}
           MODE: ${{ github.event.inputs.mode || 'math_only' }}
           MAX_MIN: ${{ github.event.inputs.max_minutes || '26.0' }}
+          EPOCHS: ${{ github.event.inputs.epochs || '1000' }}
+          RESUME_FOLDER: ${{ github.event.inputs.resume_drive_folder || '' }}
+          DST_FOLDER: ${{ github.event.inputs.dst_drive_folder || '' }}
         run: |
           pip install -q google-colab-cli
           mkdir -p out_bundle results /tmp/v23_in
@@ -64,7 +79,8 @@ jobs:
           EOF
 
           export GOOGLE_APPLICATION_CREDENTIALS=/tmp/colab_adc.json
-          SESSION="seslab-v23-${MODE//_/-}"
+          DST_TAG="${DST_FOLDER:-step3-flow-v23-${MODE}}"
+          SESSION="seslab-${DST_TAG//_/-}"
 
           cleanup() {
             echo "=== COLAB VM KAPATILIYOR ($SESSION) ==="
@@ -137,6 +153,17 @@ jobs:
               run("git clone --depth 1 https://github.com/NVIDIA/BigVGAN.git /content/BigVGAN")
               run("pip install -q librosa scipy soundfile pyworld transformers accelerate huggingface_hub einops")
 
+              sys.path.insert(0, "/content/Seslab/scripts")
+              from gdrive_sync import GDriveClient
+              gd = GDriveClient()
+              dst_tag = "__DST_TAG__"
+              resume_arg = ""
+              if "__RESUME_FOLDER__":
+                  os.makedirs("/content/resume_in", exist_ok=True)
+                  gd.download_file(f"Projeler/Seslab/models/__RESUME_FOLDER__/flow_mel_gen.pt", "/content/resume_in/flow_mel_gen.pt")
+                  resume_arg = " --resume-ckpt /content/resume_in/flow_mel_gen.pt"
+                  print("[DRIVE RESUME OK] __RESUME_FOLDER__/flow_mel_gen.pt indirildi.", flush=True)
+
               run(
                   "python3 -u /content/Seslab/scripts/train_flow_bigvgan_v23_ablation.py "
                   "--mode __MODE__ "
@@ -145,15 +172,11 @@ jobs:
                   "--bigvgan-dir /content/BigVGAN "
                   "--data-dir /content/data_v23 "
                   "--out-dir /content/out_v23 "
-                  "--epochs 1000 --batch-size 32 --seg-frames 256 --lr 3e-4 "
+                  "--epochs __EPOCHS__ --batch-size 32 --seg-frames 256 --lr 3e-4 "
                   "--w-grad 0.06 --w-mod 0.08 --w-harm 0.06 "
-                  "--aux-start-ep 40 --aux-ramp-ep 80 --max-minutes __MAX_MIN__"
+                  "--aux-start-ep 40 --aux-ramp-ep 80 --max-minutes __MAX_MIN__ "
+                  f"--drive-backup-folder {dst_tag} --backup-every-ep 200" + resume_arg
               )
-
-              sys.path.insert(0, "/content/Seslab/scripts")
-              from gdrive_sync import GDriveClient
-              gd = GDriveClient()
-              dst_tag = "step3-flow-v23-__MODE__"
               for fn in ("flow_mel_gen.pt", "mel100_harm_judge.pt"):
                   p_f = os.path.join("/content/out_v23", fn)
                   if os.path.isfile(p_f):
@@ -237,6 +260,9 @@ jobs:
               runner.replace("__REPO__", "${GITHUB_REPOSITORY}")
                     .replace("__MODE__", "${MODE}")
                     .replace("__MAX_MIN__", "${MAX_MIN}")
+                    .replace("__EPOCHS__", "${EPOCHS}")
+                    .replace("__RESUME_FOLDER__", "${RESUME_FOLDER}")
+                    .replace("__DST_TAG__", "${DST_TAG}")
           )
           with open("/content/bg_runner.py", "w") as f:
               f.write(textwrap.dedent(runner).lstrip("\n"))
@@ -334,7 +360,7 @@ jobs:
           from gdrive_sync import GDriveClient
           gd = GDriveClient()
           mode = os.environ["MODE"]
-          dst_tag = f"step3-flow-v23-{mode}"
+          dst_tag = os.environ.get("DST_FOLDER") or f"step3-flow-v23-{mode}"
           for fn in sorted(os.listdir("out_bundle")):
               if fn.endswith((".wav", ".png", ".json")):
                   fp = os.path.join("out_bundle", fn)
