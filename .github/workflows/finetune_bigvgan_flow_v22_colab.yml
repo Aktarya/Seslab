@@ -94,7 +94,20 @@ jobs:
             exit 1
           fi
 
-          colab --auth=adc upload -s "$SESSION" /tmp/bv_in/gd_creds.json /content/gd_creds.json
+          sleep 5
+          UP_OK=0
+          for ATT in 1 2 3; do
+            if colab --auth=adc upload -s "$SESSION" /tmp/bv_in/gd_creds.json /content/gd_creds.json; then
+              UP_OK=1
+              break
+            fi
+            echo "UYARI: upload deneme $ATT basarisiz, 5 sn bekleniyor..."
+            sleep 5
+          done
+          if [ "$UP_OK" -ne 1 ]; then
+            echo "HATA: gd_creds.json yuklenemedi!"
+            exit 1
+          fi
 
           cat << PYEOF > /tmp/launch_bv_ft.py
           import os, subprocess, textwrap
