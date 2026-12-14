@@ -13,12 +13,20 @@ on:
       max_steps:
         description: 'Maksimum adim sayisi'
         required: false
-        default: '8000'
+        default: '6000'
+      flow_drive_folder:
+        description: 'Kaynak Flow Drive klasoru'
+        required: false
+        default: 'step3-flow-bigvgan-v22-perceptual-ep1650'
+      dst_drive_folder:
+        description: 'Kaydedilecek BigVGAN FT Drive klasoru'
+        required: false
+        default: 'step3-bigvgan-ft-v22-ep1650'
 
 jobs:
   bigvgan-ft-v22:
     runs-on: ubuntu-latest
-    timeout-minutes: 90
+    timeout-minutes: 120
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
@@ -32,7 +40,9 @@ jobs:
           GDRIVE_CLIENT_SECRET: ${{ secrets.GDRIVE_CLIENT_SECRET }}
           GDRIVE_REFRESH_TOKEN: ${{ secrets.GDRIVE_REFRESH_TOKEN }}
           MAX_MIN: ${{ github.event.inputs.max_minutes || '35.0' }}
-          MAX_STEPS: ${{ github.event.inputs.max_steps || '8000' }}
+          MAX_STEPS: ${{ github.event.inputs.max_steps || '6000' }}
+          FLOW_FOLDER: ${{ github.event.inputs.flow_drive_folder || 'step3-flow-bigvgan-v22-perceptual-ep1650' }}
+          DST_FOLDER: ${{ github.event.inputs.dst_drive_folder || 'step3-bigvgan-ft-v22-ep1650' }}
         run: |
           pip install -q google-colab-cli
           mkdir -p out_bundle results /tmp/bv_in
@@ -64,7 +74,7 @@ jobs:
           EOF
 
           export GOOGLE_APPLICATION_CREDENTIALS=/tmp/colab_adc.json
-          SESSION="seslab-bv-ft-v22"
+          SESSION="seslab-${DST_FOLDER//_/-}"
 
           cleanup() {
             echo "=== COLAB VM KAPATILIYOR ==="
@@ -78,17 +88,31 @@ jobs:
           colab --auth=adc usage || true
 
           ALLOCATED_GPU=""
-          for G in L4 T4; do
+          for ROUND in 1 2 3; do
             if [ -n "$ALLOCATED_GPU" ]; then break; fi
-            echo "=== GPU DENENIYOR: $G ==="
-            if colab --auth=adc new -s "$SESSION" --gpu "$G"; then
-              ALLOCATED_GPU="$G"
-              echo "=== SECILEN GPU: $ALLOCATED_GPU ==="
-            else
-              echo "UYARI: $G su an dolu, siradaki GPU deneniyor..."
-              colab --auth=adc stop -s "$SESSION" >/dev/null 2>&1 || true
+            echo "=== GPU AYIRMA TURU $ROUND/3 ==="
+            for G in L4 T4; do
+              if [ -n "$ALLOCATED_GPU" ]; then break; fi
+              echo "=== GPU DENENIYOR: $G ==="
+              if colab --auth=adc new -s "$SESSION" --gpu "$G"; then
+                ALLOCATED_GPU="$G"
+                echo "=== SECILEN GPU: $ALLOCATED_GPU ==="
+              else
+                echo "UYARI: $G su an dolu, siradaki GPU deneniyor..."
+                colab --auth=adc stop -s "$SESSION" >/dev/null 2>&1 || true
+              fi
+            done
+            if [ -z "$ALLOCATED_GPU" ] && [ "$ROUND" -lt 3 ]; then
+              sleep 30
             fi
           done
+          if [ "$ALLOCATED_GPU" = "L4" ]; then
+            SEG_FRAMES="64"
+            BATCH_SIZE="8"
+          else
+            SEG_FRAMES="48"
+            BATCH_SIZE="6"
+          fi
           if [ -z "$ALLOCATED_GPU" ]; then
             echo "HATA: L4 ve T4 ayrilamadi!"
             exit 1
@@ -140,27 +164,27 @@ jobs:
               sys.path.insert(0, "/content/Seslab/scripts")
               from gdrive_sync import GDriveClient
               gd = GDriveClient()
-              print("=== DRIVE'DAN FLOW v2.2 EP 1650 INDIRILIYOR ===", flush=True)
-              gd.download_file("Projeler/Seslab/models/step3-flow-bigvgan-v22-perceptual-ep1650", "flow_mel_gen.pt", "/content/flow_v22_ep1650.pt")
-              print("Indirildi:", os.path.getsize("/content/flow_v22_ep1650.pt"), "bytes", flush=True)
+              print("=== DRIVE'DAN FLOW MODELI INDIRILIYOR (__FLOW_FOLDER__) ===", flush=True)
+              gd.download_file("Projeler/Seslab/models/__FLOW_FOLDER__", "flow_mel_gen.pt", "/content/flow_in.pt")
+              print("Indirildi:", os.path.getsize("/content/flow_in.pt"), "bytes", flush=True)
 
               run(
                   "python3 -u /content/Seslab/scripts/finetune_bigvgan_flow_v22.py "
                   "--repo __REPO__ "
                   "--dataset-tag dataset-5h-v21 "
-                  "--flow-ckpt /content/flow_v22_ep1650.pt "
+                  "--flow-ckpt /content/flow_in.pt "
                   "--bigvgan-dir /content/BigVGAN "
                   "--data-dir /content/data_bv_ft "
                   "--out-dir /content/out_bv_ft "
-                  "--max-steps __MAX_STEPS__ --d-warmup-steps 500 --batch-size 8 --seg-frames 32 "
-                  "--lr-g 2e-5 --lr-d 1e-4 --cache-ode-steps 16 --max-minutes __MAX_MIN__"
+                  "--max-steps __MAX_STEPS__ --d-warmup-steps 500 --batch-size __BATCH_SIZE__ --seg-frames __SEG_FRAMES__ "
+                  "--lr-g 1.5e-5 --lr-d 1e-4 --cache-ode-steps 32 --max-minutes __MAX_MIN__"
               )
 
               # Modeli dogrudan Colab'dan ayri Drive klasorune yukle
               ft_ckpt = "/content/out_bv_ft/bigvgan_v2_ft_gen.pt"
               if os.path.isfile(ft_ckpt):
-                  gd.upload_file(ft_ckpt, "Projeler/Seslab/models/step3-bigvgan-ft-v22-ep1650")
-                  print("[DRIVE MODEL OK] step3-bigvgan-ft-v22-ep1650/bigvgan_v2_ft_gen.pt", flush=True)
+                  gd.upload_file(ft_ckpt, "Projeler/Seslab/models/__DST_FOLDER__")
+                  print("[DRIVE MODEL OK] __DST_FOLDER__/bigvgan_v2_ft_gen.pt", flush=True)
 
               eval_code = """
           import glob, json, os, sys
@@ -237,6 +261,10 @@ jobs:
               runner.replace("__REPO__", "${GITHUB_REPOSITORY}")
                     .replace("__MAX_MIN__", "${MAX_MIN}")
                     .replace("__MAX_STEPS__", "${MAX_STEPS}")
+                    .replace("__FLOW_FOLDER__", "${FLOW_FOLDER}")
+                    .replace("__DST_FOLDER__", "${DST_FOLDER}")
+                    .replace("__SEG_FRAMES__", "${SEG_FRAMES}")
+                    .replace("__BATCH_SIZE__", "${BATCH_SIZE}")
           )
           with open("/content/bg_runner.py", "w") as f:
               f.write(textwrap.dedent(runner).lstrip("\n"))
@@ -269,8 +297,9 @@ jobs:
             exit 1
           fi
 
-          python3 - << 'WATCHEOF'
-          import subprocess, sys, time
+          SESSION_ENV="$SESSION" python3 - << 'WATCHEOF'
+          import os, subprocess, sys, time
+          sess = os.environ["SESSION_ENV"]
 
           seen_bytes = 0
           consec_err = 0
@@ -290,7 +319,7 @@ jobs:
                   _pf.write(poll_code + "\n")
               try:
                   r = subprocess.run(
-                      ["timeout", "-k", "10", "120", "colab", "--auth=adc", "exec", "-s", "seslab-bv-ft-v22", "--timeout", "90", "-f", "/tmp/poll_bv.py"],
+                      ["timeout", "-k", "10", "120", "colab", "--auth=adc", "exec", "-s", sess, "--timeout", "90", "-f", "/tmp/poll_bv.py"],
                       capture_output=True, text=True, timeout=135
                   )
               except subprocess.TimeoutExpired:
@@ -332,7 +361,7 @@ jobs:
           sys.path.insert(0, "scripts")
           from gdrive_sync import GDriveClient
           gd = GDriveClient()
-          dst_tag = "step3-bigvgan-ft-v22-ep1650"
+          dst_tag = os.environ["DST_FOLDER"]
           for fn in sorted(os.listdir("out_bundle")):
               if fn.endswith((".wav", ".png", ".json")):
                   fp = os.path.join("out_bundle", fn)
@@ -347,7 +376,7 @@ jobs:
         if: always()
         uses: actions/upload-artifact@v4
         with:
-          name: bigvgan-ft-v22-results
+          name: ${{ github.event.inputs.dst_drive_folder || 'step3-bigvgan-ft-v22-ep1650' }}-results
           path: |
             results/*.wav
             results/bigvgan_ft_grafik.png
