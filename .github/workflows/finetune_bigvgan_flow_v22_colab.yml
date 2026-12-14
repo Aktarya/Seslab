@@ -22,6 +22,10 @@ on:
         description: 'Kaydedilecek BigVGAN FT Drive klasoru'
         required: false
         default: 'step3-bigvgan-ft-v22-ep1650'
+      anti_comb_weight:
+        description: '93.75 Hz empedans + asal hop STFT agirligi'
+        required: false
+        default: '0.0'
 
 jobs:
   bigvgan-ft-v22:
@@ -43,6 +47,7 @@ jobs:
           MAX_STEPS: ${{ github.event.inputs.max_steps || '6000' }}
           FLOW_FOLDER: ${{ github.event.inputs.flow_drive_folder || 'step3-flow-bigvgan-v22-perceptual-ep1650' }}
           DST_FOLDER: ${{ github.event.inputs.dst_drive_folder || 'step3-bigvgan-ft-v22-ep1650' }}
+          ANTI_COMB_W: ${{ github.event.inputs.anti_comb_weight || '0.0' }}
         run: |
           pip install -q google-colab-cli
           mkdir -p out_bundle results /tmp/bv_in
@@ -177,7 +182,7 @@ jobs:
                   "--data-dir /content/data_bv_ft "
                   "--out-dir /content/out_bv_ft "
                   "--max-steps __MAX_STEPS__ --d-warmup-steps 500 --batch-size __BATCH_SIZE__ --seg-frames __SEG_FRAMES__ "
-                  "--lr-g 1.5e-5 --lr-d 1e-4 --cache-ode-steps 32 --max-minutes __MAX_MIN__"
+                  "--lr-g 1.5e-5 --lr-d 1e-4 --cache-ode-steps 32 --max-minutes __MAX_MIN__ --anti-comb-weight __ANTI_COMB_W__"
               )
 
               # Modeli dogrudan Colab'dan ayri Drive klasorune yukle
@@ -265,6 +270,7 @@ jobs:
                     .replace("__DST_FOLDER__", "${DST_FOLDER}")
                     .replace("__SEG_FRAMES__", "${SEG_FRAMES}")
                     .replace("__BATCH_SIZE__", "${BATCH_SIZE}")
+                    .replace("__ANTI_COMB_W__", "${ANTI_COMB_W}")
           )
           with open("/content/bg_runner.py", "w") as f:
               f.write(textwrap.dedent(runner).lstrip("\n"))
