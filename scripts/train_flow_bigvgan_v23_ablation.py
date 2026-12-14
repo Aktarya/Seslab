@@ -433,6 +433,9 @@ def main():
     parser.add_argument("--aux-start-ep", type=int, default=40)
     parser.add_argument("--aux-ramp-ep", type=int, default=80)
     parser.add_argument("--max-minutes", type=float, default=26.0)
+    parser.add_argument("--resume-ckpt", default="")
+    parser.add_argument("--drive-backup-folder", default="")
+    parser.add_argument("--backup-every-ep", type=int, default=200)
     args = parser.parse_args()
 
     use_d4c = (args.mode == "math_plus_d4c")
@@ -549,7 +552,15 @@ def main():
 
     net_raw = FlowMelNet(mel_dim=N_MELS, cond_dim=N_MELS + 33, dim=512, n_layers=12).to(device)
     net_ema = FlowMelNet(mel_dim=N_MELS, cond_dim=N_MELS + 33, dim=512, n_layers=12).to(device).eval()
-    net_ema.load_state_dict(net_raw.state_dict())
+    start_ep = 0
+    if args.resume_ckpt and os.path.isfile(args.resume_ckpt):
+        ck = torch.load(args.resume_ckpt, map_location=device, weights_only=False)
+        net_raw.load_state_dict(ck["model"])
+        net_ema.load_state_dict(ck["model"])
+        start_ep = int(ck.get("epochs_completed", 0))
+        print(f"Resume yuklendi: {args.resume_ckpt} (Ep {start_ep} -> {args.epochs})", flush=True)
+    else:
+        net_ema.load_state_dict(net_raw.state_dict())
 
     opt = torch.optim.AdamW(net_raw.parameters(), lr=args.lr, betas=(0.9, 0.99), weight_decay=1e-4)
     warmup_ep = 20
@@ -561,14 +572,16 @@ def main():
         return 0.08 + 0.92 * 0.5 * (1.0 + math.cos(math.pi * min(1.0, prog)))
 
     sched = torch.optim.lr_scheduler.LambdaLR(opt, lr_lambda)
+    for _ in range(start_ep):
+        sched.step()
     scaler = torch.amp.GradScaler("cuda", enabled=(use_cuda and not use_bf16))
 
     train_hist, val_epochs, val_mel_hist = [], [], []
-    completed_ep = 0
+    completed_ep = start_ep
 
     t_flow0 = time.time()
-    print(f"=== FAZ 2: Flow v2.3 ({args.mode}) Sifirdan Egitim (hedef={args.epochs} ep, cap={args.max_minutes} dk) ===", flush=True)
-    for ep in range(1, args.epochs + 1):
+    print(f"=== FAZ 2: Flow v2.3 ({args.mode}) Egitim (Ep {start_ep + 1}..{args.epochs}, cap={args.max_minutes} dk) ===", flush=True)
+    for ep in range(start_ep + 1, args.epochs + 1):
         net_raw.train()
         ep_cfm, ep_grad, ep_mod, ep_harm, steps = 0.0, 0.0, 0.0, 0.0, 0
         aux_ramp = min(1.0, max(0.0, float(ep - args.aux_start_ep) / float(max(1, args.aux_ramp_ep))))
@@ -675,6 +688,23 @@ def main():
                 f"ValMel100={vmel_l1:.4f} | {el_m:.1f} dk",
                 flush=True,
             )
+
+        if args.drive_backup_folder and args.backup_every_ep > 0 and (ep % args.backup_every_ep == 0) and ep < args.epochs:
+            try:
+                tmp_ck = os.path.join(args.out_dir, "flow_mel_gen.pt")
+                torch.save({
+                    "model": net_ema.state_dict(),
+                    "real_mean": real_mean, "real_std": real_std,
+                    "vtl_mean": vtl_mean, "vtl_std": vtl_std,
+                    "c33_mean": c33_mean, "c33_std": c33_std,
+                    "epochs_completed": ep,
+                    "mode": args.mode,
+                }, tmp_ck)
+                from gdrive_sync import GDriveClient
+                GDriveClient().upload_file(tmp_ck, f"Projeler/Seslab/models/{args.drive_backup_folder}")
+                print(f"  [DRIVE YEDEK OK] Ep {ep} -> {args.drive_backup_folder}/flow_mel_gen.pt", flush=True)
+            except Exception as be:
+                print(f"  [DRIVE YEDEK UYARI] Ep {ep}: {be}", flush=True)
 
         if (time.time() - t_flow0) / 60.0 >= args.max_minutes:
             print(f"Sure sinirina ulasildi ({args.max_minutes} dk), Ep {ep}'te temiz kapanis yapiliyor.", flush=True)
