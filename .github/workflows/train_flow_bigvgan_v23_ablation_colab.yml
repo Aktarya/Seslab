@@ -26,6 +26,10 @@ on:
         description: 'Kaydedilecek Drive klasoru (bos ise step3-flow-v23-<mode>)'
         required: false
         default: ''
+      d4c_pcgrad:
+        description: 'Madde 1 (oz-tutarlilik maskesi) + Madde 3 (PCGrad) aktif et (true/false)'
+        required: false
+        default: 'false'
 
 jobs:
   step3-flow-v23-ablation:
@@ -48,6 +52,7 @@ jobs:
           EPOCHS: ${{ github.event.inputs.epochs || '1000' }}
           RESUME_FOLDER: ${{ github.event.inputs.resume_drive_folder || '' }}
           DST_FOLDER: ${{ github.event.inputs.dst_drive_folder || '' }}
+          D4C_PCGRAD: ${{ github.event.inputs.d4c_pcgrad || 'false' }}
         run: |
           pip install -q google-colab-cli
           mkdir -p out_bundle results /tmp/v23_in
@@ -163,6 +168,15 @@ jobs:
                   gd.download_file("Projeler/Seslab/models/__RESUME_FOLDER__", "flow_mel_gen.pt", "/content/resume_in/flow_mel_gen.pt")
                   resume_arg = " --resume-ckpt /content/resume_in/flow_mel_gen.pt"
                   print("[DRIVE RESUME OK] __RESUME_FOLDER__/flow_mel_gen.pt indirildi.", flush=True)
+                  if "__MODE__" == "math_plus_d4c":
+                      try:
+                          gd.download_file("Projeler/Seslab/models/__RESUME_FOLDER__", "mel100_harm_judge.pt", "/content/resume_in/mel100_harm_judge.pt")
+                          resume_arg += " --resume-harm-ckpt /content/resume_in/mel100_harm_judge.pt"
+                          print("[DRIVE HARM JUDGE OK] __RESUME_FOLDER__/mel100_harm_judge.pt indirildi.", flush=True)
+                      except Exception as he:
+                          print(f"[UYARI] Hazir hakem indirilemedi, yeniden egitilecek: {he}", flush=True)
+              if "__D4C_PCGRAD__" == "true":
+                  resume_arg += " --d4c-pcgrad"
 
               run(
                   "python3 -u /content/Seslab/scripts/train_flow_bigvgan_v23_ablation.py "
@@ -263,6 +277,7 @@ jobs:
                     .replace("__EPOCHS__", "${EPOCHS}")
                     .replace("__RESUME_FOLDER__", "${RESUME_FOLDER}")
                     .replace("__DST_TAG__", "${DST_TAG}")
+                    .replace("__D4C_PCGRAD__", "${D4C_PCGRAD}")
           )
           with open("/content/bg_runner.py", "w") as f:
               f.write(textwrap.dedent(runner).lstrip("\n"))
