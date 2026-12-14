@@ -1,0 +1,354 @@
+name: Adim 3 - Flow v2.3 A/B Deneyi (Modulation STFT vs +d4c Harmoniklik, Colab L4->T4)
+
+permissions:
+  contents: write
+
+on:
+  workflow_dispatch:
+    inputs:
+      mode:
+        description: 'Deney modu: math_only veya math_plus_d4c'
+        required: true
+        default: 'math_only'
+      max_minutes:
+        description: 'Egitim sure limiti (dk)'
+        required: false
+        default: '26.0'
+
+jobs:
+  step3-flow-v23-ablation:
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Colab CLI (L4->T4) uzerinde Flow v2.3 A/B Egit ve Test Et
+        env:
+          COLAB_REFRESH_TOKEN: ${{ secrets.COLAB_REFRESH_TOKEN }}
+          GITHUB_REPOSITORY: ${{ github.repository }}
+          GDRIVE_CLIENT_ID: ${{ secrets.GDRIVE_CLIENT_ID }}
+          GDRIVE_CLIENT_SECRET: ${{ secrets.GDRIVE_CLIENT_SECRET }}
+          GDRIVE_REFRESH_TOKEN: ${{ secrets.GDRIVE_REFRESH_TOKEN }}
+          MODE: ${{ github.event.inputs.mode || 'math_only' }}
+          MAX_MIN: ${{ github.event.inputs.max_minutes || '26.0' }}
+        run: |
+          pip install -q google-colab-cli
+          mkdir -p out_bundle results /tmp/v23_in
+
+          python3 - << 'PYEOF'
+          import json, os
+          creds = {
+              "GDRIVE_CLIENT_ID": os.environ["GDRIVE_CLIENT_ID"],
+              "GDRIVE_CLIENT_SECRET": os.environ["GDRIVE_CLIENT_SECRET"],
+              "GDRIVE_REFRESH_TOKEN": os.environ["GDRIVE_REFRESH_TOKEN"],
+          }
+          with open("/tmp/v23_in/gd_creds.json", "w") as f:
+              json.dump(creds, f)
+          os.chmod("/tmp/v23_in/gd_creds.json", 0o600)
+          PYEOF
+
+          python3 - << 'EOF'
+          import json, os
+          tok = os.environ["COLAB_REFRESH_TOKEN"].strip()
+          adc = {
+              "type": "authorized_user",
+              "client_id": "764086051850-6qr4p6gpi6hn506pt8ejuq83di341hur.apps.googleusercontent.com",
+              "client_secret": "d-FL95Q19q7MQmFpd7hHD0Ty",
+              "refresh_token": tok,
+          }
+          with open("/tmp/colab_adc.json", "w") as f:
+              json.dump(adc, f)
+          os.chmod("/tmp/colab_adc.json", 0o600)
+          EOF
+
+          export GOOGLE_APPLICATION_CREDENTIALS=/tmp/colab_adc.json
+          SESSION="seslab-v23-${MODE//_/-}"
+
+          cleanup() {
+            echo "=== COLAB VM KAPATILIYOR ($SESSION) ==="
+            colab --auth=adc stop -s "$SESSION" || true
+            echo "=== BITIS KREDI DURUMU ==="
+            colab --auth=adc usage || true
+          }
+          trap cleanup EXIT
+
+          echo "=== BASLANGIC KREDI DURUMU ($MODE) ==="
+          colab --auth=adc usage || true
+
+          ALLOCATED_GPU=""
+          for G in L4 T4; do
+            if [ -n "$ALLOCATED_GPU" ]; then break; fi
+            echo "=== GPU DENENIYOR: $G ==="
+            if colab --auth=adc new -s "$SESSION" --gpu "$G"; then
+              ALLOCATED_GPU="$G"
+              echo "=== SECILEN GPU: $ALLOCATED_GPU ==="
+            else
+              echo "UYARI: $G su an dolu, siradaki GPU deneniyor..."
+              colab --auth=adc stop -s "$SESSION" >/dev/null 2>&1 || true
+            fi
+          done
+          if [ -z "$ALLOCATED_GPU" ]; then
+            echo "HATA: L4 ve T4 ayrilamadi!"
+            exit 1
+          fi
+
+          colab --auth=adc upload -s "$SESSION" /tmp/v23_in/gd_creds.json /content/gd_creds.json
+
+          cat << PYEOF > /tmp/launch_v23.py
+          import os, subprocess, textwrap
+
+          runner = r'''#!/usr/bin/env python3
+          import json, os, subprocess, sys, textwrap, time, traceback
+
+          t0 = time.time()
+          def run(cmd):
+              print(">>>", cmd, flush=True)
+              p = subprocess.Popen(cmd, shell=True, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, bufsize=1)
+              for line in p.stdout:
+                  sys.stdout.write(line)
+                  sys.stdout.flush()
+              rc = p.wait()
+              if rc != 0:
+                  raise RuntimeError(f"Hata ({rc}): {cmd}")
+
+          try:
+              os.chdir("/content")
+              with open("/content/gd_creds.json") as cf:
+                  for k, v in json.load(cf).items():
+                      os.environ[k] = v
+
+              run("rm -rf /content/Seslab /content/BigVGAN /content/out_v23 /content/out_v23_media.tar.gz")
+              run("git clone --depth 1 https://github.com/__REPO__.git /content/Seslab")
+              run("git clone --depth 1 https://github.com/NVIDIA/BigVGAN.git /content/BigVGAN")
+              run("pip install -q librosa scipy soundfile pyworld transformers accelerate huggingface_hub einops")
+
+              run(
+                  "python3 -u /content/Seslab/scripts/train_flow_bigvgan_v23_ablation.py "
+                  "--mode __MODE__ "
+                  "--repo __REPO__ "
+                  "--dataset-tag dataset-5h-v21 "
+                  "--bigvgan-dir /content/BigVGAN "
+                  "--data-dir /content/data_v23 "
+                  "--out-dir /content/out_v23 "
+                  "--epochs 1000 --batch-size 32 --seg-frames 256 --lr 3e-4 "
+                  "--w-grad 0.06 --w-mod 0.08 --w-harm 0.06 "
+                  "--aux-start-ep 40 --aux-ramp-ep 80 --max-minutes __MAX_MIN__"
+              )
+
+              sys.path.insert(0, "/content/Seslab/scripts")
+              from gdrive_sync import GDriveClient
+              gd = GDriveClient()
+              dst_tag = "step3-flow-v23-__MODE__"
+              for fn in ("flow_mel_gen.pt", "mel100_harm_judge.pt"):
+                  p_f = os.path.join("/content/out_v23", fn)
+                  if os.path.isfile(p_f):
+                      gd.upload_file(p_f, f"Projeler/Seslab/models/{dst_tag}")
+                      print(f"[DRIVE MODEL OK] {dst_tag}/{fn}", flush=True)
+
+              eval_code = """
+          import json, os, sys
+          import librosa, numpy as np, torch
+          sys.path.insert(0, "/content/Seslab/scripts")
+          from train_flow_bigvgan import SR, N_MELS
+          from train_vtl_surrogate_opt import load_wav_24k
+          from train_turkish_tensortract_v1 import silence_contrast_db, evaluate_wav_safe
+          from train_turkish_tensortract_v2_whisper import SR_W, compute_cer_wer
+          from transformers import WhisperProcessor, WhisperForConditionalGeneration
+
+          out_dir = "/content/out_v23"
+          sum_p = os.path.join(out_dir, "step3_flow_summary.json")
+          with open(sum_p, "r", encoding="utf-8") as f:
+              summary = json.load(f)
+
+          w_real = load_wav_24k(os.path.join(out_dir, "val_orijinal.wav"))
+          w_flow = load_wav_24k(os.path.join(out_dir, "val_flow_bigvgan.wav"))
+          w_orac = load_wav_24k(os.path.join(out_dir, "val_bigvgan_oracle.wav"))
+          mel_basis = librosa.filters.mel(sr=SR, n_fft=1024, n_mels=N_MELS, fmin=0, fmax=12000)
+
+          ev_flow = evaluate_wav_safe(w_real, w_flow, mel_basis)
+          ev_flow.update(silence_contrast_db(w_real, w_flow))
+          summary["ev_safe_flow"] = ev_flow
+
+          device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
+          proc = WhisperProcessor.from_pretrained("openai/whisper-medium")
+          w_gen = WhisperForConditionalGeneration.from_pretrained(
+              "openai/whisper-medium",
+              torch_dtype=torch.float16 if torch.cuda.is_available() else torch.float32,
+          ).to(device).eval()
+
+          def tr_txt(wav24):
+              w16 = librosa.resample(wav24.astype(np.float32), orig_sr=SR, target_sr=SR_W)
+              inp = proc(w16, sampling_rate=SR_W, return_tensors="pt").input_features.to(device=device, dtype=w_gen.dtype)
+              with torch.inference_mode():
+                  ids = w_gen.generate(inp, language="tr", task="transcribe", max_new_tokens=128)
+              return proc.batch_decode(ids, skip_special_tokens=True)[0].strip()
+
+          ref_text = tr_txt(w_real)
+          cer_table = {}
+          for k, w in [("Flow_v23", w_flow), ("BigVGAN_Oracle", w_orac)]:
+              hyp = tr_txt(w)
+              cer, wer = compute_cer_wer(ref_text, hyp)
+              cer_table[k] = {"cer_pct": cer, "wer_pct": wer, "transcript": hyp}
+              print(f"  [{k:16s}] CER={cer:5.1f}% | WER={wer:5.1f}% | Metin: {hyp}", flush=True)
+
+          summary["dataset_tag"] = "dataset-5h-v21"
+          summary["reference_transcript_tr"] = ref_text
+          summary["cer_wer_table"] = cer_table
+          with open(sum_p, "w", encoding="utf-8") as f:
+              json.dump(summary, f, ensure_ascii=False, indent=2)
+          print("WHISPER_EVAL_OK", flush=True)
+          """
+              with open("/tmp/eval_v23_whisper.py", "w") as ef:
+                  ef.write(textwrap.dedent(eval_code).lstrip("\n"))
+              try:
+                  run("python3 -u /tmp/eval_v23_whisper.py")
+              except Exception as e:
+                  print(f"UYARI: Whisper ek eval hatasi ({e})", flush=True)
+
+              run("tar -czf /content/out_v23_media.tar.gz -C /content/out_v23 --exclude='*.pt' .")
+              if os.path.isfile("/content/gd_creds.json"):
+                  os.remove("/content/gd_creds.json")
+              print(f"COLAB_TOPLAM_SURE_SN: {time.time() - t0:.1f}", flush=True)
+              with open("/content/DONE_OK", "w") as df:
+                  df.write("OK\n")
+          except Exception as e:
+              traceback.print_exc()
+              with open("/content/DONE_ERR", "w") as df:
+                  df.write(str(e) + "\n")
+              sys.exit(1)
+          '''
+
+          runner = (
+              runner.replace("__REPO__", "${GITHUB_REPOSITORY}")
+                    .replace("__MODE__", "${MODE}")
+                    .replace("__MAX_MIN__", "${MAX_MIN}")
+          )
+          with open("/content/bg_runner.py", "w") as f:
+              f.write(textwrap.dedent(runner).lstrip("\n"))
+          for p in ("/content/DONE_OK", "/content/DONE_ERR", "/content/job.log"):
+              if os.path.exists(p):
+                  os.remove(p)
+          proc = subprocess.Popen(
+              ["nohup", "python3", "-u", "/content/bg_runner.py"],
+              stdout=open("/content/job.log", "w"),
+              stderr=subprocess.STDOUT,
+              start_new_session=True,
+          )
+          with open("/content/job.pid", "w") as pf:
+              pf.write(str(proc.pid))
+          print(f"BG_LAUNCHED PID={proc.pid}", flush=True)
+          PYEOF
+
+          sleep 5
+          LAUNCH_OK=0
+          for ATT in 1 2 3; do
+            echo "=== BG baslatma deneme $ATT/3 ==="
+            if timeout -k 10 90 colab --auth=adc exec -s "$SESSION" --timeout 60 -f /tmp/launch_v23.py | tee /tmp/launch_out.txt && grep -q "BG_LAUNCHED PID=" /tmp/launch_out.txt; then
+              LAUNCH_OK=1
+              break
+            fi
+            sleep 5
+          done
+          if [ "$LAUNCH_OK" -ne 1 ]; then
+            echo "HATA: Arka plan isi 3 denemede baslatilamadi!"
+            exit 1
+          fi
+
+          SESSION_ENV="$SESSION" python3 - << 'WATCHEOF'
+          import os, subprocess, sys, time
+
+          sess = os.environ["SESSION_ENV"]
+          seen_bytes = 0
+          consec_err = 0
+          while True:
+              time.sleep(45)
+              poll_code = (
+                  f"import os; "
+                  f"p='/content/job.log'; sz=os.path.getsize(p) if os.path.exists(p) else 0; "
+                  f"data=open(p,'rb').read()[{seen_bytes}:] if sz>{seen_bytes} else b''; "
+                  f"st='OK' if os.path.exists('/content/DONE_OK') else ('ERR' if os.path.exists('/content/DONE_ERR') else 'RUN'); "
+                  f"pid=int(open('/content/job.pid').read().strip()) if os.path.exists('/content/job.pid') else -1; "
+                  f"alive=os.path.exists(f'/proc/{{pid}}') if pid>0 else False; "
+                  f"print(f'__META__ {{sz}} {{st}} {{alive}}', flush=True); "
+                  f"print(data.decode('utf-8','replace'), end='', flush=True)"
+              )
+              with open("/tmp/poll_v23.py", "w") as _pf:
+                  _pf.write(poll_code + "\n")
+              try:
+                  r = subprocess.run(
+                      ["timeout", "-k", "10", "120", "colab", "--auth=adc", "exec", "-s", sess, "--timeout", "90", "-f", "/tmp/poll_v23.py"],
+                      capture_output=True, text=True, timeout=135
+                  )
+              except subprocess.TimeoutExpired:
+                  class _FakeR:
+                      returncode = 124
+                      stdout = ""
+                      stderr = "poll timeout"
+                  r = _FakeR()
+              if r.returncode != 0:
+                  consec_err += 1
+                  print(f"[POLL UYARI {consec_err}/5] gecici baglanti hatasi...", flush=True)
+                  if consec_err >= 5:
+                      raise SystemExit(1)
+                  continue
+              consec_err = 0
+              st, alive = "RUN", "True"
+              for line in r.stdout.splitlines():
+                  if line.startswith("__META__ "):
+                      parts = line.split()
+                      seen_bytes = int(parts[1])
+                      st = parts[2]
+                      alive = parts[3]
+                  else:
+                      print(line, flush=True)
+              if st == "OK":
+                  print("=== FLOW v2.3 DENEYI TAMAMLANDI ===", flush=True)
+                  raise SystemExit(0)
+              if st == "ERR" or alive == "False":
+                  print(f"=== FLOW v2.3 SONLANDI (st={st}, alive={alive}) ===", flush=True)
+                  raise SystemExit(1)
+          WATCHEOF
+
+          colab --auth=adc download -s "$SESSION" /content/out_v23_media.tar.gz ./out_bundle/out_v23_media.tar.gz
+          tar -xzf ./out_bundle/out_v23_media.tar.gz -C ./out_bundle/
+          ls -la ./out_bundle/
+
+          python3 - << 'PYEOF'
+          import os, sys, shutil
+          sys.path.insert(0, "scripts")
+          from gdrive_sync import GDriveClient
+          gd = GDriveClient()
+          mode = os.environ["MODE"]
+          dst_tag = f"step3-flow-v23-{mode}"
+          for fn in sorted(os.listdir("out_bundle")):
+              if fn.endswith((".wav", ".png", ".json")):
+                  fp = os.path.join("out_bundle", fn)
+                  gd.upload_file(fp, f"Projeler/Seslab/audio/{dst_tag}")
+                  shutil.copy2(fp, os.path.join("results", fn))
+          sum_p = "out_bundle/step3_flow_summary.json"
+          if os.path.isfile(sum_p):
+              shutil.copy2(sum_p, f"results/step3_flow_v23_{mode}_summary.json")
+          PYEOF
+
+      - name: Ses ve grafik paketini Artifact olarak yukle
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: step3-flow-v23-${{ github.event.inputs.mode || 'math_only' }}-results
+          path: |
+            results/*.wav
+            results/step3_flow_grafik.png
+            results/step3_flow_v23_*_summary.json
+          if-no-files-found: ignore
+
+      - name: Ozeti repoya kaydet
+        if: success()
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "github-actions[bot]@users.noreply.github.com"
+          git add results/step3_flow_v23_*_summary.json || true
+          git commit -m "chore: Flow v2.3 (${{ github.event.inputs.mode }}) ozeti" || true
+          git pull --rebase || true
+          git push || true
