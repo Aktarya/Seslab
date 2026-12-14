@@ -108,9 +108,9 @@ jobs:
           done
           if [ "$ALLOCATED_GPU" = "L4" ]; then
             SEG_FRAMES="64"
-            BATCH_SIZE="8"
+            BATCH_SIZE="4"
           else
-            SEG_FRAMES="48"
+            SEG_FRAMES="32"
             BATCH_SIZE="6"
           fi
           if [ -z "$ALLOCATED_GPU" ]; then
@@ -169,7 +169,7 @@ jobs:
               print("Indirildi:", os.path.getsize("/content/flow_in.pt"), "bytes", flush=True)
 
               run(
-                  "python3 -u /content/Seslab/scripts/finetune_bigvgan_flow_v22.py "
+                  "PYTORCH_CUDA_ALLOC_CONF=expandable_segments:True python3 -u /content/Seslab/scripts/finetune_bigvgan_flow_v22.py "
                   "--repo __REPO__ "
                   "--dataset-tag dataset-5h-v21 "
                   "--flow-ckpt /content/flow_in.pt "
