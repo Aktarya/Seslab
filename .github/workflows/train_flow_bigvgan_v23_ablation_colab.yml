@@ -160,7 +160,7 @@ jobs:
               resume_arg = ""
               if "__RESUME_FOLDER__":
                   os.makedirs("/content/resume_in", exist_ok=True)
-                  gd.download_file(f"Projeler/Seslab/models/__RESUME_FOLDER__/flow_mel_gen.pt", "/content/resume_in/flow_mel_gen.pt")
+                  gd.download_file("Projeler/Seslab/models/__RESUME_FOLDER__", "flow_mel_gen.pt", "/content/resume_in/flow_mel_gen.pt")
                   resume_arg = " --resume-ckpt /content/resume_in/flow_mel_gen.pt"
                   print("[DRIVE RESUME OK] __RESUME_FOLDER__/flow_mel_gen.pt indirildi.", flush=True)
 
