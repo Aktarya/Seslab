@@ -1,0 +1,128 @@
+{
+  "version": "BigVGAN v2 Fine-Tune (Flow v2 Mel + MPD/MRD + EMA)",
+  "gpu": "1x Tesla T4",
+  "peak_vram_gb_per_gpu": 11.9,
+  "total_steps": 8000,
+  "best_step": 1000,
+  "skipped_nan": 0,
+  "val_clip": "clip_c4_1064.npz",
+  "zeroshot_cfg10": {
+    "mel100": 0.4018,
+    "mrstft": 1.1769,
+    "diag": {
+      "real_buzz_93_db": 5.62,
+      "gen_buzz_93_db": 7.76,
+      "real_voiced": 699,
+      "gen_voiced": 608,
+      "f0_corr": 0.75,
+      "f0_med_err_hz": 2.38,
+      "rms_real": 0.0867,
+      "rms_gen": 0.0784,
+      "silence_p10_real_db": -55.84,
+      "silence_p10_gen_db": -56.43,
+      "band_diffs_db": {
+        "0-1k": -0.93,
+        "1-4k": -0.28,
+        "4-8k": -0.32,
+        "8-12k": -1.0
+      },
+      "clip_samples": 0
+    }
+  },
+  "ft_cfg10": {
+    "mel100": 0.3792,
+    "mrstft": 1.1198,
+    "diag": {
+      "real_buzz_93_db": 5.62,
+      "gen_buzz_93_db": 5.8,
+      "real_voiced": 699,
+      "gen_voiced": 630,
+      "f0_corr": 0.825,
+      "f0_med_err_hz": 2.12,
+      "rms_real": 0.0867,
+      "rms_gen": 0.0807,
+      "silence_p10_real_db": -55.84,
+      "silence_p10_gen_db": -56.54,
+      "band_diffs_db": {
+        "0-1k": -0.62,
+        "1-4k": -0.76,
+        "4-8k": -0.77,
+        "8-12k": -1.57
+      },
+      "clip_samples": 0
+    }
+  },
+  "ft_cfg125": {
+    "mel100": 0.3784,
+    "mrstft": 1.1281,
+    "diag": {
+      "real_buzz_93_db": 5.62,
+      "gen_buzz_93_db": 4.52,
+      "real_voiced": 699,
+      "gen_voiced": 642,
+      "f0_corr": 0.78,
+      "f0_med_err_hz": 2.1,
+      "rms_real": 0.0867,
+      "rms_gen": 0.0813,
+      "silence_p10_real_db": -55.84,
+      "silence_p10_gen_db": -56.51,
+      "band_diffs_db": {
+        "0-1k": -0.56,
+        "1-4k": -0.63,
+        "4-8k": -0.75,
+        "8-12k": -1.47
+      },
+      "clip_samples": 0
+    }
+  },
+  "ckpt_mb": 214.62,
+  "elapsed_min": 35.1,
+  "timestamp": "15:13:46 (TR)",
+  "ev_safe_ft_cfg10": {
+    "mel100_l1": 0.3802,
+    "mrstft": 1.1192,
+    "f0_corr": 0.987,
+    "f0_med_err_hz": 2.34,
+    "real_voiced": 759,
+    "gen_voiced": 686,
+    "band_diffs_db": {
+      "0-1k": -0.38,
+      "1-4k": -0.32,
+      "4-8k": -0.51,
+      "8-12k": -0.94
+    },
+    "silence_db": -50.0,
+    "speech_db": -20.9,
+    "contrast_db": 29.1
+  },
+  "ev_safe_ft_cfg115": {
+    "mel100_l1": 0.3794,
+    "mrstft": 1.1275,
+    "f0_corr": 0.988,
+    "f0_med_err_hz": 2.21,
+    "real_voiced": 759,
+    "gen_voiced": 707,
+    "band_diffs_db": {
+      "0-1k": -0.35,
+      "1-4k": -0.27,
+      "4-8k": -0.48,
+      "8-12k": -0.88
+    },
+    "silence_db": -49.9,
+    "speech_db": -20.8,
+    "contrast_db": 29.1
+  },
+  "reference_transcript_tr": "Şimdi şunları yapacağım. Önce kaydınızı güncelleyeceğim. Sonra size yazılı bir özet göndereceğim. En son da takip bildirimi açacağım. Bunların tamamı en fazla 3 dakika sürecek. Hattayken hepsini bitireceğim.",
+  "cer_wer_table": {
+    "FT_BigVGAN_CFG10": {
+      "cer_pct": 1.1,
+      "wer_pct": 10.7,
+      "transcript": "Şimdi şunları yapacağım. Önce kaydınızı güncelleyeceğim. Sonra size yazılı bir özet göndereceğim. En son da takip bildirimin açacağım. Bunların tamamı en fazla 3 dakika sürecek. Hatta iken hepsini bitireceğim."
+    },
+    "FT_BigVGAN_CFG115": {
+      "cer_pct": 1.1,
+      "wer_pct": 10.7,
+      "transcript": "Şimdi şunları yapacağım. Önce kaydınızı güncelleyeceğim. Sonra size yazılı bir özet göndereceğim. En son da takip bildirimin açacağım. Bunların tamamı en fazla 3 dakika sürecek. Hatta iken hepsini bitireceğim."
+    }
+  }
+}
