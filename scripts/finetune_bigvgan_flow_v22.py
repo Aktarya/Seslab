@@ -80,6 +80,72 @@ class GPUSTFTLoss(nn.Module):
         return loss / len(self.ffts)
 
 
+
+
+class AntiCombImpedanceLoss(nn.Module):
+    """
+    1) Frekans-bagimli fazla-enerji empedansi (dar yol):
+       93.75 Hz (24000/256) ve harmonik katlarinda (187.5..562.5 Hz) + <70 Hz
+       yalnizca gercek sesten FAZLA uretilen log-genlik enerjisine yuksek direnc uygular.
+    2) 256 ile aralarinda asal hop boyutlu (191, 313) STFT kor-nokta kapatıcı.
+    """
+
+    def __init__(self, sr: int = SR, n_fft_imp: int = 4096, hop_imp: int = 1024):
+        super().__init__()
+        self.n_fft_imp = n_fft_imp
+        self.hop_imp = hop_imp
+        self.register_buffer("win_imp", torch.hann_window(n_fft_imp), persistent=False)
+
+        freqs = torch.linspace(0.0, sr / 2.0, n_fft_imp // 2 + 1)
+        w = torch.zeros_like(freqs)
+        # Sub-vocal rumble (<70 Hz): dar yol (3.0)
+        w = torch.where(freqs < 70.0, torch.full_like(w, 3.0), w)
+        # 93.75 Hz harmonik taragi (k=1..6): yumusak Gaussian dar yol
+        comb_specs = [
+            (93.75, 10.0, 6.0),
+            (187.50, 6.0, 6.0),
+            (281.25, 3.5, 6.0),
+            (375.00, 3.5, 6.0),
+            (468.75, 3.5, 6.0),
+            (562.50, 3.5, 6.0),
+        ]
+        for f0, peak_w, sigma in comb_specs:
+            g = peak_w * torch.exp(-0.5 * ((freqs - f0) / sigma) ** 2)
+            w = torch.maximum(w, g)
+        # [1, F, 1] broadcast shape
+        self.register_buffer("w_comb", w.view(1, -1, 1), persistent=False)
+        self.w_sum = float(w.sum().item()) + 1e-6
+
+        # Asal hop STFT'ler (256 ile aralarinda asal)
+        self.coprime_cfgs = [(769, 191), (1531, 313)]
+        for n_fft, _ in self.coprime_cfgs:
+            self.register_buffer(f"win_cp_{n_fft}", torch.hann_window(n_fft), persistent=False)
+
+    def forward(self, y_hat: torch.Tensor, y: torch.Tensor):
+        if y_hat.ndim == 3:
+            y_hat = y_hat.squeeze(1)
+        if y.ndim == 3:
+            y = y.squeeze(1)
+
+        # 1) Fazla-enerji empedansi (ReLU: sadece gercekten fazla olan enerji cezalanir)
+        sh_imp = torch.stft(y_hat, self.n_fft_imp, self.hop_imp, self.n_fft_imp, self.win_imp, return_complex=True).abs()
+        sr_imp = torch.stft(y, self.n_fft_imp, self.hop_imp, self.n_fft_imp, self.win_imp, return_complex=True).abs()
+        excess = F.relu(torch.log(sh_imp + 1e-5) - torch.log(sr_imp + 1e-5))
+        loss_imp = (excess * self.w_comb).sum(dim=-2).mean() / self.w_sum
+
+        # 2) Asal hop STFT kaybi
+        loss_cp = 0.0
+        for n_fft, hop in self.coprime_cfgs:
+            win = getattr(self, f"win_cp_{n_fft}")
+            sh = torch.stft(y_hat, n_fft, hop, n_fft, win, return_complex=True).abs()
+            sr_m = torch.stft(y, n_fft, hop, n_fft, win, return_complex=True).abs()
+            sc = torch.norm(sr_m - sh, p="fro", dim=(-2, -1)) / (torch.norm(sr_m, p="fro", dim=(-2, -1)) + 1e-6)
+            lm = F.l1_loss(torch.log(sh + 1e-5), torch.log(sr_m + 1e-5))
+            loss_cp = loss_cp + sc.mean() + lm
+        loss_cp = loss_cp / len(self.coprime_cfgs)
+        return loss_imp, loss_cp
+
+
 class GPUMelExtractor(nn.Module):
     """BigVGAN v2 ile birebir ayni Slaney/librosa 100-band Mel (GPU uzerinde turevlenebilir)."""
 
@@ -251,6 +317,7 @@ def main():
     parser.add_argument("--lr-d", type=float, default=1e-4)
     parser.add_argument("--cache-ode-steps", type=int, default=16)
     parser.add_argument("--max-minutes", type=float, default=100.0)
+    parser.add_argument("--anti-comb-weight", type=float, default=0.0)
     args = parser.parse_args()
 
     os.makedirs(args.out_dir, exist_ok=True)
@@ -354,6 +421,7 @@ def main():
 
     mel_gpu = GPUMelExtractor(h_bv).to(device)
     stft_gpu = GPUSTFTLoss().to(device)
+    anti_comb_gpu = AntiCombImpedanceLoss(sr=SR).to(device) if args.anti_comb_weight > 0.0 else None
 
     @torch.no_grad()
     def eval_generator(g_model, mel_in):
@@ -475,6 +543,9 @@ def main():
                 loss_fm = loss_fm / max(1, n_fm)
 
                 loss_g = 45.0 * loss_mel + 2.0 * loss_stft + adv_w * (1.0 * loss_adv + 2.0 * loss_fm)
+                if anti_comb_gpu is not None:
+                    loss_imp, loss_cp = anti_comb_gpu(wav_fake, wav_real)
+                    loss_g = loss_g + args.anti_comb_weight * (6.0 * loss_imp + 1.5 * loss_cp)
 
                 if torch.isfinite(loss_g):
                     opt_g.zero_grad(set_to_none=True)
@@ -571,7 +642,8 @@ def main():
     plt.close(fig)
 
     summary = {
-        "version": "BigVGAN v2 Fine-Tune (Flow v2 Mel + MPD/MRD + EMA)",
+        "version": "BigVGAN v2 Fine-Tune (Flow v2 Mel + MPD/MRD + EMA + AntiComb)" if args.anti_comb_weight > 0 else "BigVGAN v2 Fine-Tune (Flow v2 Mel + MPD/MRD + EMA)",
+        "anti_comb_weight": args.anti_comb_weight,
         "gpu": gpu_name,
         "peak_vram_gb_per_gpu": round((torch.cuda.max_memory_allocated() / (1024 ** 3)) if use_cuda else 0.0, 2),
         "total_steps": step,
