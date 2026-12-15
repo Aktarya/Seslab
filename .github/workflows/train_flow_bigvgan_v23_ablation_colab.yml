@@ -30,6 +30,14 @@ on:
         description: 'Madde 1 (oz-tutarlilik maskesi) + Madde 3 (PCGrad) aktif et (true/false)'
         required: false
         default: 'false'
+      mod_max_hz:
+        description: 'Modulasyon STFT ust frekans siniri Hz (0=tumu, 20=insan konusma ritmi)'
+        required: false
+        default: '0.0'
+      no_time_grad:
+        description: 'Ham 1-karelik zaman gradyanini kapat (true/false)'
+        required: false
+        default: 'false'
 
 jobs:
   step3-flow-v23-ablation:
@@ -53,6 +61,8 @@ jobs:
           RESUME_FOLDER: ${{ github.event.inputs.resume_drive_folder || '' }}
           DST_FOLDER: ${{ github.event.inputs.dst_drive_folder || '' }}
           D4C_PCGRAD: ${{ github.event.inputs.d4c_pcgrad || 'false' }}
+          MOD_MAX_HZ: ${{ github.event.inputs.mod_max_hz || '0.0' }}
+          NO_TIME_GRAD: ${{ github.event.inputs.no_time_grad || 'false' }}
         run: |
           pip install -q google-colab-cli
           mkdir -p out_bundle results /tmp/v23_in
@@ -185,6 +195,10 @@ jobs:
                           print(f"[UYARI] Hazir hakem indirilemedi, yeniden egitilecek: {he}", flush=True)
               if "__D4C_PCGRAD__" == "true":
                   resume_arg += " --d4c-pcgrad"
+              if float("__MOD_MAX_HZ__" or "0") > 0:
+                  resume_arg += " --mod-max-hz __MOD_MAX_HZ__"
+              if "__NO_TIME_GRAD__" == "true":
+                  resume_arg += " --no-time-grad"
 
               run(
                   "python3 -u /content/Seslab/scripts/train_flow_bigvgan_v23_ablation.py "
@@ -286,6 +300,8 @@ jobs:
                     .replace("__RESUME_FOLDER__", "${RESUME_FOLDER}")
                     .replace("__DST_TAG__", "${DST_TAG}")
                     .replace("__D4C_PCGRAD__", "${D4C_PCGRAD}")
+                    .replace("__MOD_MAX_HZ__", "${MOD_MAX_HZ}")
+                    .replace("__NO_TIME_GRAD__", "${NO_TIME_GRAD}")
           )
           with open("/content/bg_runner.py", "w") as f:
               f.write(textwrap.dedent(runner).lstrip("\n"))
