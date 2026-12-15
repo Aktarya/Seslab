@@ -50,8 +50,10 @@ class DualScaleModulationLoss(nn.Module):
     - Orta pencere (64 kare ~0.68 sn, hop 16): kelime ici vurgu ve ritim akisi
     DC (0 Hz) haric log-genlik L1 farki; %100 saf matematik, sifir sinir agi gurultusu.
     """
-    def __init__(self):
+    def __init__(self, max_mod_hz: float = 0.0, mel_sr: float = float(SR) / float(HOP_LENGTH)):
         super().__init__()
+        self.max_mod_hz = float(max_mod_hz)
+        self.mel_sr = float(mel_sr)
         self.register_buffer("w32", torch.hann_window(32), persistent=False)
         self.register_buffer("w64", torch.hann_window(64), persistent=False)
 
@@ -62,9 +64,14 @@ class DualScaleModulationLoss(nn.Module):
         xr = real_mel.float().reshape(B * C, T)
         sp = torch.stft(xp, n_fft=n_fft, hop_length=hop, win_length=n_fft, window=win, return_complex=True)
         sr = torch.stft(xr, n_fft=n_fft, hop_length=hop, win_length=n_fft, window=win, return_complex=True)
-        # DC bini (0 Hz) haric -> [B*C, F-1, frames]
-        mp = torch.log(sp[:, 1:, :].abs() + 1e-4)
-        mr = torch.log(sr[:, 1:, :].abs() + 1e-4)
+        # DC bini (0 Hz) haric; max_mod_hz > 0 ise yalnizca insan konusma ritmi bandi (orn. 2-20 Hz)
+        if self.max_mod_hz > 0.0:
+            k_max = max(2, min(n_fft // 2, int(round(self.max_mod_hz * n_fft / self.mel_sr))))
+            mp = torch.log(sp[:, 1:k_max + 1, :].abs() + 1e-4)
+            mr = torch.log(sr[:, 1:k_max + 1, :].abs() + 1e-4)
+        else:
+            mp = torch.log(sp[:, 1:, :].abs() + 1e-4)
+            mr = torch.log(sr[:, 1:, :].abs() + 1e-4)
         diff = (mp - mr).abs().reshape(B, C, -1).mean(dim=(1, 2))
         return diff
 
@@ -430,6 +437,8 @@ def main():
     parser.add_argument("--w-grad", type=float, default=0.06)
     parser.add_argument("--w-mod", type=float, default=0.08)
     parser.add_argument("--w-harm", type=float, default=0.06)
+    parser.add_argument("--mod-max-hz", type=float, default=0.0)
+    parser.add_argument("--no-time-grad", action="store_true")
     parser.add_argument("--aux-start-ep", type=int, default=40)
     parser.add_argument("--aux-ramp-ep", type=int, default=80)
     parser.add_argument("--max-minutes", type=float, default=26.0)
@@ -553,7 +562,7 @@ def main():
                 all_items, val_item, real_mean, real_std, device, use_cuda, amp_dtype, args.out_dir, epochs=100
             )
 
-    mod_loss_fn = DualScaleModulationLoss().to(device)
+    mod_loss_fn = DualScaleModulationLoss(max_mod_hz=args.mod_max_hz).to(device)
 
     v_rm = val_item[0].astype(np.float32)
     v_vm = val_item[1].astype(np.float32)
@@ -644,9 +653,12 @@ def main():
                         if args.w_grad > 0.0:
                             df_h = x1_hat_mel[:, 1:, :] - x1_hat_mel[:, :-1, :]
                             df_r = x1_real_mel[:, 1:, :] - x1_real_mel[:, :-1, :]
-                            dt_h = x1_hat_mel[:, :, 1:] - x1_hat_mel[:, :, :-1]
-                            dt_r = x1_real_mel[:, :, 1:] - x1_real_mel[:, :, :-1]
-                            pb_g = (df_h - df_r).abs().mean(dim=(1, 2)) + 0.5 * (dt_h - dt_r).abs().mean(dim=(1, 2))
+                            if args.no_time_grad:
+                                pb_g = (df_h - df_r).abs().mean(dim=(1, 2))
+                            else:
+                                dt_h = x1_hat_mel[:, :, 1:] - x1_hat_mel[:, :, :-1]
+                                dt_r = x1_real_mel[:, :, 1:] - x1_real_mel[:, :, :-1]
+                                pb_g = (df_h - df_r).abs().mean(dim=(1, 2)) + 0.5 * (dt_h - dt_r).abs().mean(dim=(1, 2))
                             l_g = (pb_g * w_t).sum() / w_sum
                             loss = loss + (aux_ramp * args.w_grad) * l_g
                             lg_v = float(l_g.item())
