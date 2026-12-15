@@ -19,6 +19,7 @@ import tarfile
 import argparse
 import datetime
 import threading
+from concurrent.futures import ThreadPoolExecutor
 import subprocess
 import xml.etree.ElementTree as ET
 from pathlib import Path
@@ -305,8 +306,8 @@ def main():
     gd = GDriveClient()
 
     n_cpus = os.cpu_count() or 4
-    n_workers = min(12, max(4, n_cpus))
-    print(f"Seslab Adim 1 (Noriko Kadin Anatomi) | n_trials={args.n_trials} | workers={n_workers} | clips={args.fast_clips}/{args.full_clips}+{args.val_clips} val", flush=True)
+    n_workers = min(12, max(2, n_cpus))
+    print(f"Seslab Adim 1 (Noriko Kadin Anatomi) | n_trials={args.n_trials} | cpus={n_cpus} | workers={n_workers} | clips={args.fast_clips}/{args.full_clips}+{args.val_clips} val | clip_sec={args.clip_sec}", flush=True)
 
     # 1) Klipleri indir
     train_wavs, val_wavs = download_calibration_clips(gd, args.drive_dataset_folder, args.work_dir, args.full_clips, args.val_clips)
@@ -365,7 +366,7 @@ def main():
             + "\n".join(f"vtl.motor_file_to_audio_file({json.dumps(m)}, {json.dumps(w)})" for m, w in pairs)
         )
         try:
-            r_sub = subprocess.run([sys.executable, "-c", py_code], env=env, capture_output=True, text=True, timeout=90)
+            r_sub = subprocess.run([sys.executable, "-c", py_code], env=env, capture_output=True, text=True, timeout=240)
             if r_sub.returncode != 0:
                 raise RuntimeError(f"VTL synth hata ({r_sub.returncode}): {(r_sub.stderr or r_sub.stdout)[-400:]}")
             losses = [clip_acoustic_loss(ci, load_wav_24k(w)) for ci, w in zip(clips_list, tmp_wavs)]
@@ -388,11 +389,27 @@ def main():
     with open(jd3_spk, "w", encoding="utf-8") as f:
         f.write(base_spk_xml)
 
+    def synth_batch_parallel(spk_xml_path: str, clips_list: list) -> float:
+        chunks = [[] for _ in range(min(n_workers, len(clips_list)))]
+        for idx_c, ci in enumerate(clips_list):
+            chunks[idx_c % len(chunks)].append(ci)
+        def _run_chunk(args_tup):
+            wid, sub_clips = args_tup
+            with worker_locks[wid]:
+                return synth_batch_worker(wid, spk_xml_path, sub_clips), len(sub_clips)
+        with ThreadPoolExecutor(max_workers=len(chunks)) as ex:
+            res = list(ex.map(_run_chunk, [(i, ch) for i, ch in enumerate(chunks)]))
+        tot_loss = sum(l * n for l, n in res)
+        tot_n = sum(n for _, n in res)
+        return float(tot_loss / max(1, tot_n))
+
     fast_subset = train_clips[:args.fast_clips]
+    t_b0 = time.perf_counter()
     base_fast_loss = synth_batch_worker(0, jd3_spk, fast_subset)
-    base_full_loss = synth_batch_worker(0, jd3_spk, train_clips)
-    base_val_loss = synth_batch_worker(0, jd3_spk, val_clips)
-    print(f"BASLANGIC JD3 (Erkek): fast8={base_fast_loss:.3f} | full16={base_full_loss:.3f} | val4={base_val_loss:.3f}", flush=True)
+    t_b1 = time.perf_counter()
+    base_full_loss = synth_batch_parallel(jd3_spk, train_clips)
+    base_val_loss = synth_batch_parallel(jd3_spk, val_clips)
+    print(f"BASLANGIC JD3 (Erkek): fast8={base_fast_loss:.3f} ({t_b1-t_b0:.1f}s/1-core) | full16={base_full_loss:.3f} | val4={base_val_loss:.3f} ({time.perf_counter()-t_b1:.1f}s parallel)", flush=True)
 
     # 4) 2000 Turluk IPOP-CMA-ES Arama (12 cekirdek paralel)
     print(f"=== FAZ 2: {args.n_trials} Tur IPOP-CMA-ES Kadin Anatomi Optimizasyonu ({args.fast_clips} klip/tur) ===", flush=True)
@@ -446,8 +463,8 @@ def main():
         p = denorm(tr.params)
         cspk = os.path.join(args.work_dir, f"cand_{rank}.speaker")
         build_speaker_xml(base_spk_xml, cspk, p)
-        fl = synth_batch_worker(0, cspk, train_clips)
-        vl = synth_batch_worker(0, cspk, val_clips)
+        fl = synth_batch_parallel(cspk, train_clips)
+        vl = synth_batch_parallel(cspk, val_clips)
         cand_results.append({"rank": rank + 1, "trial": tr.number, "fast8": round(tr.value, 4), "full16": round(fl, 4), "val4": round(vl, 4)})
         print(f"  Aday #{rank+1:2d} (trial {tr.number:4d}): fast8={tr.value:.4f} | full16={fl:.4f} | val4={vl:.4f}", flush=True)
         if fl < best_full:
