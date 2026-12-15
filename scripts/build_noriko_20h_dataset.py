@@ -294,6 +294,7 @@ def main():
     parser.add_argument("--out-dir", default="/content/out_noriko")
     parser.add_argument("--drive-folder", default="Projeler/Seslab/datasets/dataset-20h-noriko")
     parser.add_argument("--upload-drive", action="store_true")
+    parser.add_argument("--resume", action="store_true")
     args = parser.parse_args()
 
     t0 = time.time()
@@ -339,6 +340,37 @@ def main():
     reject_stats = {"spk_reject": 0, "clip_or_quiet": 0, "noisy_floor": 0, "low_contrast": 0, "bad_speech_ratio": 0, "bad_rms": 0, "too_short": 0}
     clip_counter = 0
     eps_processed = 0
+    resume_max_ep_idx = -1
+
+    if args.resume and gd is not None and args.drive_folder:
+        prev_man = os.path.join(args.work_dir, "prev_manifest.jsonl")
+        prev_sum = os.path.join(args.work_dir, "prev_summary.json")
+        gd.download_file(args.drive_folder, "noriko_20h_manifest.jsonl", prev_man)
+        gd.download_file(args.drive_folder, "noriko_20h_summary.json", prev_sum)
+        with open(prev_man, "r", encoding="utf-8") as pm:
+            for ln in pm:
+                ln = ln.strip()
+                if not ln:
+                    continue
+                m = json.loads(ln)
+                if m.get("split") == "val":
+                    val_manifest.append(m)
+                else:
+                    train_manifest.append(m)
+                    collected_sec += float(m["dur_s"])
+                resume_max_ep_idx = max(resume_max_ep_idx, int(m.get("ep_idx", -1)))
+        with open(prev_sum, "r", encoding="utf-8") as ps:
+            ps_j = json.load(ps)
+            shard_idx = int(ps_j.get("num_shards", 0))
+            eps_processed = int(ps_j.get("episodes_processed", 0))
+            for k, v in ps_j.get("reject_stats", {}).items():
+                reject_stats[k] = int(v)
+        clip_counter = len(val_manifest) + len(train_manifest)
+        print(
+            f"[RESUME OK] Onceki durum yuklendi: {collected_sec/3600:.3f} sa ({len(train_manifest)} trn, {len(val_manifest)} val), "
+            f"sonraki shard={shard_idx:03d}, max_ep_idx={resume_max_ep_idx}",
+            flush=True,
+        )
 
     print("=== FAZ 2: Otomatik Toplama, VAD, ECAPA Kilidi ve Akustik QC ===", flush=True)
     for ep_pos, ep in enumerate(solo_eps):
@@ -347,6 +379,9 @@ def main():
         if (time.time() - t0) / 60.0 >= args.max_minutes:
             print(f"Sure tavani ({args.max_minutes} dk) doldu, temiz kapanis.", flush=True)
             break
+
+        if args.resume and ep["ep_idx"] <= resume_max_ep_idx:
+            continue
 
         is_val_ep = (ep_pos < 2)
         if is_val_ep and len(val_manifest) >= args.val_clips:
