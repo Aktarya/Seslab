@@ -1,0 +1,286 @@
+name: Faz 2 Adim 1 - Noriko Kadin Ses Yolu Anatomi Kalibrasyonu (2000 Tur CMA-ES, Colab L4)
+
+permissions:
+  contents: write
+
+on:
+  workflow_dispatch:
+    inputs:
+      n_trials:
+        description: 'IPOP-CMA-ES toplam deneme sayisi'
+        required: false
+        default: '2000'
+      max_minutes:
+        description: 'Maksimum calisma suresi (dk)'
+        required: false
+        default: '70.0'
+
+jobs:
+  step1-noriko-anatomy:
+    runs-on: ubuntu-latest
+    timeout-minutes: 120
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Colab CLI (L4->A100->T4) uzerinde Noriko Adim 1 Anatomi Kalibrasyonu
+        env:
+          COLAB_REFRESH_TOKEN: ${{ secrets.COLAB_REFRESH_TOKEN }}
+          GITHUB_REPOSITORY: ${{ github.repository }}
+          GDRIVE_CLIENT_ID: ${{ secrets.GDRIVE_CLIENT_ID }}
+          GDRIVE_CLIENT_SECRET: ${{ secrets.GDRIVE_CLIENT_SECRET }}
+          GDRIVE_REFRESH_TOKEN: ${{ secrets.GDRIVE_REFRESH_TOKEN }}
+          N_TRIALS: ${{ github.event.inputs.n_trials || '2000' }}
+          MAX_MIN: ${{ github.event.inputs.max_minutes || '70.0' }}
+        run: |
+          pip install -q google-colab-cli
+          mkdir -p out_bundle results /tmp/s1_in
+
+          python3 - << 'PYEOF'
+          import json, os
+          creds = {
+              "GDRIVE_CLIENT_ID": os.environ["GDRIVE_CLIENT_ID"],
+              "GDRIVE_CLIENT_SECRET": os.environ["GDRIVE_CLIENT_SECRET"],
+              "GDRIVE_REFRESH_TOKEN": os.environ["GDRIVE_REFRESH_TOKEN"],
+          }
+          with open("/tmp/s1_in/gd_creds.json", "w") as f:
+              json.dump(creds, f)
+          os.chmod("/tmp/s1_in/gd_creds.json", 0o600)
+          PYEOF
+
+          python3 - << 'EOF'
+          import json, os
+          tok = os.environ["COLAB_REFRESH_TOKEN"].strip()
+          adc = {
+              "type": "authorized_user",
+              "client_id": "764086051850-6qr4p6gpi6hn506pt8ejuq83di341hur.apps.googleusercontent.com",
+              "client_secret": "d-FL95Q19q7MQmFpd7hHD0Ty",
+              "refresh_token": tok,
+          }
+          with open("/tmp/colab_adc.json", "w") as f:
+              json.dump(adc, f)
+          os.chmod("/tmp/colab_adc.json", 0o600)
+          EOF
+
+          export GOOGLE_APPLICATION_CREDENTIALS=/tmp/colab_adc.json
+          SESSION="seslab-step1-noriko"
+
+          cleanup() {
+            echo "=== COLAB VM KAPATILIYOR ==="
+            colab --auth=adc stop -s "$SESSION" || true
+            echo "=== BITIS KREDI DURUMU ==="
+            colab --auth=adc usage || true
+          }
+          trap cleanup EXIT
+
+          echo "=== BASLANGIC KREDI DURUMU ==="
+          colab --auth=adc usage || true
+
+          ALLOCATED_GPU=""
+          for ROUND in 1 2 3; do
+            if [ -n "$ALLOCATED_GPU" ]; then break; fi
+            echo "=== GPU AYIRMA TURU $ROUND/3 ==="
+            for G in L4 A100 T4; do
+              if [ -n "$ALLOCATED_GPU" ]; then break; fi
+              echo "=== GPU DENENIYOR: $G ==="
+              if colab --auth=adc new -s "$SESSION" --gpu "$G"; then
+                ALLOCATED_GPU="$G"
+                echo "=== SECILEN GPU: $ALLOCATED_GPU ==="
+              else
+                echo "UYARI: $G su an dolu, siradaki GPU deneniyor..."
+                colab --auth=adc stop -s "$SESSION" >/dev/null 2>&1 || true
+              fi
+            done
+            if [ -z "$ALLOCATED_GPU" ] && [ "$ROUND" -lt 3 ]; then
+              sleep 30
+            fi
+          done
+          if [ -z "$ALLOCATED_GPU" ]; then
+            echo "HATA: GPU ayrilamadi!"
+            exit 1
+          fi
+
+          sleep 5
+          UP_OK=0
+          for ATT in 1 2 3; do
+            if colab --auth=adc upload -s "$SESSION" /tmp/s1_in/gd_creds.json /content/gd_creds.json; then
+              UP_OK=1
+              break
+            fi
+            sleep 5
+          done
+          if [ "$UP_OK" -ne 1 ]; then
+            echo "HATA: gd_creds.json yuklenemedi!"
+            exit 1
+          fi
+
+          cat << PYEOF > /tmp/launch_s1.py
+          import os, subprocess, textwrap
+
+          runner = r'''#!/usr/bin/env python3
+          import json, os, subprocess, sys, time, traceback
+
+          t0 = time.time()
+          def run(cmd):
+              print(">>>", cmd, flush=True)
+              p = subprocess.Popen(cmd, shell=True, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, bufsize=1)
+              for line in p.stdout:
+                  sys.stdout.write(line)
+                  sys.stdout.flush()
+              rc = p.wait()
+              if rc != 0:
+                  raise RuntimeError(f"Hata ({rc}): {cmd}")
+
+          try:
+              os.chdir("/content")
+              with open("/content/gd_creds.json") as cf:
+                  for k, v in json.load(cf).items():
+                      os.environ[k] = v
+
+              run("rm -rf /content/Seslab /content/out_step1_noriko /content/step1_noriko_media.tar.gz")
+              run("git clone --depth 1 https://github.com/__REPO__.git /content/Seslab")
+              run("pip install -q vocaltractlab-cython tensortract2 optuna cmaes soundfile librosa pyworld scipy matplotlib")
+
+              run(
+                  "python3 -u /content/Seslab/scripts/step1_noriko_anatomy_opt.py "
+                  "--n-trials __N_TRIALS__ "
+                  "--fast-clips 8 --full-clips 16 --val-clips 4 --clip-sec 3.2 "
+                  "--max-minutes __MAX_MIN__ "
+                  "--out-dir /content/out_step1_noriko"
+              )
+
+              run("tar -czf /content/step1_noriko_media.tar.gz -C /content/out_step1_noriko .")
+              if os.path.isfile("/content/gd_creds.json"):
+                  os.remove("/content/gd_creds.json")
+              print(f"COLAB_TOPLAM_SURE_SN: {time.time() - t0:.1f}", flush=True)
+              with open("/content/DONE_OK", "w") as df:
+                  df.write("OK\n")
+          except Exception as e:
+              traceback.print_exc()
+              with open("/content/DONE_ERR", "w") as df:
+                  df.write(str(e) + "\n")
+              sys.exit(1)
+          '''
+
+          runner = (
+              runner.replace("__REPO__", "${GITHUB_REPOSITORY}")
+                    .replace("__N_TRIALS__", "${N_TRIALS}")
+                    .replace("__MAX_MIN__", "${MAX_MIN}")
+          )
+          with open("/content/bg_runner.py", "w") as f:
+              f.write(textwrap.dedent(runner).lstrip("\n"))
+          for p in ("/content/DONE_OK", "/content/DONE_ERR", "/content/job.log"):
+              if os.path.exists(p):
+                  os.remove(p)
+          proc = subprocess.Popen(
+              ["nohup", "python3", "-u", "/content/bg_runner.py"],
+              stdout=open("/content/job.log", "w"),
+              stderr=subprocess.STDOUT,
+              start_new_session=True,
+          )
+          with open("/content/job.pid", "w") as pf:
+              pf.write(str(proc.pid))
+          print(f"BG_LAUNCHED PID={proc.pid}", flush=True)
+          PYEOF
+
+          sleep 5
+          LAUNCH_OK=0
+          for ATT in 1 2 3; do
+            echo "=== BG baslatma deneme $ATT/3 ==="
+            if timeout -k 10 90 colab --auth=adc exec -s "$SESSION" --timeout 60 -f /tmp/launch_s1.py | tee /tmp/launch_out.txt && grep -q "BG_LAUNCHED PID=" /tmp/launch_out.txt; then
+              LAUNCH_OK=1
+              break
+            fi
+            sleep 5
+          done
+          if [ "$LAUNCH_OK" -ne 1 ]; then
+            echo "HATA: Arka plan isi 3 denemede baslatilamadi!"
+            exit 1
+          fi
+
+          SESSION_ENV="$SESSION" python3 - << 'WATCHEOF'
+          import os, subprocess, sys, time
+          sess = os.environ["SESSION_ENV"]
+
+          seen_bytes = 0
+          consec_err = 0
+          while True:
+              time.sleep(45)
+              poll_code = (
+                  f"import os; "
+                  f"p='/content/job.log'; sz=os.path.getsize(p) if os.path.exists(p) else 0; "
+                  f"data=open(p,'rb').read()[{seen_bytes}:] if sz>{seen_bytes} else b''; "
+                  f"st='OK' if os.path.exists('/content/DONE_OK') else ('ERR' if os.path.exists('/content/DONE_ERR') else 'RUN'); "
+                  f"pid=int(open('/content/job.pid').read().strip()) if os.path.exists('/content/job.pid') else -1; "
+                  f"alive=os.path.exists(f'/proc/{{pid}}') if pid>0 else False; "
+                  f"print(f'__META__ {{sz}} {{st}} {{alive}}', flush=True); "
+                  f"print(data.decode('utf-8','replace'), end='', flush=True)"
+              )
+              with open("/tmp/poll_s1.py", "w") as _pf:
+                  _pf.write(poll_code + "\n")
+              try:
+                  r = subprocess.run(
+                      ["timeout", "-k", "10", "120", "colab", "--auth=adc", "exec", "-s", sess, "--timeout", "90", "-f", "/tmp/poll_s1.py"],
+                      capture_output=True, text=True, timeout=135
+                  )
+              except subprocess.TimeoutExpired:
+                  class _FakeR:
+                      returncode = 124
+                      stdout = ""
+                      stderr = "poll timeout"
+                  r = _FakeR()
+              if r.returncode != 0:
+                  consec_err += 1
+                  print(f"[POLL UYARI {consec_err}/5] gecici baglanti hatasi...", flush=True)
+                  if consec_err >= 5:
+                      raise SystemExit(1)
+                  continue
+              consec_err = 0
+              st, alive = "RUN", "True"
+              for line in r.stdout.splitlines():
+                  if line.startswith("__META__ "):
+                      parts = line.split()
+                      seen_bytes = int(parts[1])
+                      st = parts[2]
+                      alive = parts[3]
+                  else:
+                      print(line, flush=True)
+              if st == "OK":
+                  print("=== ADIM 1 NORIKO ANATOMI BASARIYLA TAMAMLANDI ===", flush=True)
+                  raise SystemExit(0)
+              if st == "ERR" or alive == "False":
+                  print(f"=== ADIM 1 NORIKO SONLANDI (st={st}, alive={alive}) ===", flush=True)
+                  raise SystemExit(1)
+          WATCHEOF
+
+          colab --auth=adc download -s "$SESSION" /content/step1_noriko_media.tar.gz ./out_bundle/step1_noriko_media.tar.gz
+          tar -xzf ./out_bundle/step1_noriko_media.tar.gz -C ./out_bundle/
+          ls -la ./out_bundle/
+          cp -f out_bundle/noriko_opt.speaker results/noriko_opt.speaker 2>/dev/null || true
+          cp -f out_bundle/step1_noriko_anatomy.json results/step1_noriko_anatomy.json 2>/dev/null || true
+          cp -f out_bundle/*.wav out_bundle/*.png results/ 2>/dev/null || true
+
+      - name: Ses, grafik ve speaker paketini Artifact olarak yukle
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: step1-noriko-anatomy-results
+          path: |
+            results/noriko_opt.speaker
+            results/step1_noriko_anatomy.json
+            results/step1_noriko_anatomy_grafik.png
+            results/noriko_step1_*.wav
+          if-no-files-found: ignore
+
+      - name: noriko_opt.speaker dosyasini repoya kaydet
+        if: success()
+        run: |
+          if [ -f results/noriko_opt.speaker ]; then
+            git config user.name "github-actions[bot]"
+            git config user.email "github-actions[bot]@users.noreply.github.com"
+            git add results/noriko_opt.speaker results/step1_noriko_anatomy.json
+            git commit -m "feat: Noriko kadin ses yolu (noriko_opt.speaker, 2000 tur CMA-ES)" || true
+            git pull --rebase || true
+            git push || true
+          fi
