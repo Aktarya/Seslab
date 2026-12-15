@@ -3,122 +3,122 @@
   "anti_comb_weight": 1.0,
   "gpu": "1x Tesla T4",
   "peak_vram_gb_per_gpu": 9.71,
-  "total_steps": 6000,
-  "best_step": 2000,
+  "total_steps": 4500,
+  "best_step": 1000,
   "skipped_nan": 0,
   "val_clip": "clip_c4_1064.npz",
   "zeroshot_cfg10": {
-    "mel100": 0.4078,
-    "mrstft": 1.1963,
+    "mel100": 0.4058,
+    "mrstft": 1.1981,
     "diag": {
       "real_buzz_93_db": 5.62,
-      "gen_buzz_93_db": 7.94,
+      "gen_buzz_93_db": 6.46,
       "real_voiced": 699,
-      "gen_voiced": 595,
-      "f0_corr": 0.725,
-      "f0_med_err_hz": 2.43,
+      "gen_voiced": 590,
+      "f0_corr": 0.73,
+      "f0_med_err_hz": 2.93,
       "rms_real": 0.0867,
-      "rms_gen": 0.0786,
+      "rms_gen": 0.0793,
       "silence_p10_real_db": -55.84,
-      "silence_p10_gen_db": -56.29,
+      "silence_p10_gen_db": -56.17,
       "band_diffs_db": {
-        "0-1k": -0.95,
-        "1-4k": 0.11,
-        "4-8k": 0.18,
-        "8-12k": -0.56
+        "0-1k": -0.87,
+        "1-4k": 0.09,
+        "4-8k": 0.26,
+        "8-12k": -1.03
       },
       "clip_samples": 0
     }
   },
   "ft_cfg10": {
-    "mel100": 0.3676,
-    "mrstft": 1.1067,
+    "mel100": 0.3849,
+    "mrstft": 1.1454,
     "diag": {
       "real_buzz_93_db": 5.62,
-      "gen_buzz_93_db": 9.99,
+      "gen_buzz_93_db": 8.7,
       "real_voiced": 699,
-      "gen_voiced": 684,
-      "f0_corr": 0.766,
-      "f0_med_err_hz": 1.87,
+      "gen_voiced": 636,
+      "f0_corr": 0.778,
+      "f0_med_err_hz": 2.2,
       "rms_real": 0.0867,
-      "rms_gen": 0.0828,
+      "rms_gen": 0.0774,
       "silence_p10_real_db": -55.84,
-      "silence_p10_gen_db": -56.87,
+      "silence_p10_gen_db": -56.99,
       "band_diffs_db": {
-        "0-1k": -0.4,
-        "1-4k": -0.35,
-        "4-8k": -0.36,
-        "8-12k": -1.42
+        "0-1k": -1.04,
+        "1-4k": -0.46,
+        "4-8k": -0.26,
+        "8-12k": -1.71
       },
       "clip_samples": 0
     }
   },
   "ft_cfg125": {
-    "mel100": 0.3656,
-    "mrstft": 1.1082,
+    "mel100": 0.384,
+    "mrstft": 1.14,
     "diag": {
       "real_buzz_93_db": 5.62,
-      "gen_buzz_93_db": 9.94,
+      "gen_buzz_93_db": 6.57,
       "real_voiced": 699,
-      "gen_voiced": 683,
-      "f0_corr": 0.77,
-      "f0_med_err_hz": 1.87,
+      "gen_voiced": 633,
+      "f0_corr": 0.816,
+      "f0_med_err_hz": 2.2,
       "rms_real": 0.0867,
-      "rms_gen": 0.0839,
+      "rms_gen": 0.0779,
       "silence_p10_real_db": -55.84,
-      "silence_p10_gen_db": -56.89,
+      "silence_p10_gen_db": -56.93,
       "band_diffs_db": {
-        "0-1k": -0.3,
-        "1-4k": -0.21,
-        "4-8k": -0.21,
-        "8-12k": -1.28
+        "0-1k": -0.99,
+        "1-4k": -0.34,
+        "4-8k": -0.14,
+        "8-12k": -1.57
       },
       "clip_samples": 0
     }
   },
   "ckpt_mb": 214.62,
-  "elapsed_min": 55.1,
-  "timestamp": "03:08:54 (TR)",
+  "elapsed_min": 38.1,
+  "timestamp": "12:57:28 (TR)",
   "ev_safe_ft_cfg10": {
-    "mel100_l1": 0.3683,
-    "mrstft": 1.1069,
-    "f0_corr": 0.758,
-    "f0_med_err_hz": 2.57,
+    "mel100_l1": 0.386,
+    "mrstft": 1.145,
+    "f0_corr": 0.985,
+    "f0_med_err_hz": 2.48,
     "real_voiced": 759,
-    "gen_voiced": 1152,
+    "gen_voiced": 773,
     "band_diffs_db": {
-      "0-1k": -0.38,
-      "1-4k": -0.07,
-      "4-8k": -0.2,
-      "8-12k": -0.88
+      "0-1k": -0.88,
+      "1-4k": -0.27,
+      "4-8k": -0.36,
+      "8-12k": -0.92
     },
-    "silence_db": -49.9,
-    "speech_db": -20.7,
-    "contrast_db": 29.3
+    "silence_db": -50.3,
+    "speech_db": -21.3,
+    "contrast_db": 29.0
   },
   "ev_safe_ft_cfg115": {
-    "mel100_l1": 0.3665,
-    "mrstft": 1.1084,
-    "f0_corr": 0.741,
-    "f0_med_err_hz": 2.61,
+    "mel100_l1": 0.3849,
+    "mrstft": 1.1395,
+    "f0_corr": 0.987,
+    "f0_med_err_hz": 2.52,
     "real_voiced": 759,
-    "gen_voiced": 1178,
+    "gen_voiced": 783,
     "band_diffs_db": {
-      "0-1k": -0.32,
-      "1-4k": -0.01,
-      "4-8k": -0.14,
-      "8-12k": -0.79
+      "0-1k": -0.85,
+      "1-4k": -0.21,
+      "4-8k": -0.3,
+      "8-12k": -0.83
     },
-    "silence_db": -49.9,
-    "speech_db": -20.6,
-    "contrast_db": 29.3
+    "silence_db": -50.3,
+    "speech_db": -21.3,
+    "contrast_db": 29.0
   },
   "reference_transcript_tr": "Şimdi şunları yapacağım. Önce kaydınızı güncelleyeceğim. Sonra size yazılı bir özet göndereceğim. En son da takip bildirimi açacağım. Bunların tamamı en fazla 3 dakika sürecek. Hattayken hepsini bitireceğim.",
   "cer_wer_table": {
     "FT_BigVGAN_CFG10": {
-      "cer_pct": 1.1,
-      "wer_pct": 10.7,
-      "transcript": "Şimdi şunları yapacağım. Önce kaydınızı güncelleyeceğim. Sonra size yazılı bir özet göndereceğim. En son da takip bildirimin açacağım. Bunların tamamı en fazla 3 dakika sürecek. Hatta iken hepsini bitireceğim."
+      "cer_pct": 0.6,
+      "wer_pct": 3.6,
+      "transcript": "Şimdi şunları yapacağım. Önce kaydınızı güncelleyeceğim. Sonra size yazılı bir özet göndereceğim. En son da takip bildirimin açacağım. Bunların tamamı en fazla 3 dakika sürecek. Hattayken hepsini bitireceğim."
     },
     "FT_BigVGAN_CFG115": {
       "cer_pct": 0.6,
