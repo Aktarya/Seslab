@@ -127,11 +127,21 @@ class AntiCombImpedanceLoss(nn.Module):
         if y.ndim == 3:
             y = y.squeeze(1)
 
-        # 1) Fazla-enerji empedansi (ReLU: sadece gercekten fazla olan enerji cezalanir)
+        # 1a) Dalga formu fazla-enerji empedansi (ReLU: sadece gercekten fazla olan enerji cezalanir)
         sh_imp = torch.stft(y_hat, self.n_fft_imp, self.hop_imp, self.n_fft_imp, self.win_imp, return_complex=True).abs()
         sr_imp = torch.stft(y, self.n_fft_imp, self.hop_imp, self.n_fft_imp, self.win_imp, return_complex=True).abs()
         excess = F.relu(torch.log(sh_imp + 1e-5) - torch.log(sr_imp + 1e-5))
         loss_imp = (excess * self.w_comb).sum(dim=-2).mean() / self.w_sum
+
+        # 1b) Zarf (|wav|) 93.75 Hz AM/ring-modulasyon empedansi
+        env_hat = torch.sqrt(y_hat.pow(2) + 1e-8)
+        env_real = torch.sqrt(y.pow(2) + 1e-8)
+        env_hat = env_hat - env_hat.mean(dim=-1, keepdim=True)
+        env_real = env_real - env_real.mean(dim=-1, keepdim=True)
+        eh_imp = torch.stft(env_hat, self.n_fft_imp, self.hop_imp, self.n_fft_imp, self.win_imp, return_complex=True).abs()
+        er_imp = torch.stft(env_real, self.n_fft_imp, self.hop_imp, self.n_fft_imp, self.win_imp, return_complex=True).abs()
+        env_excess = F.relu(torch.log(eh_imp + 1e-5) - torch.log(er_imp + 1e-5))
+        loss_env_imp = (env_excess * self.w_comb).sum(dim=-2).mean() / self.w_sum
 
         # 2) Asal hop STFT kaybi
         loss_cp = 0.0
@@ -143,7 +153,7 @@ class AntiCombImpedanceLoss(nn.Module):
             lm = F.l1_loss(torch.log(sh + 1e-5), torch.log(sr_m + 1e-5))
             loss_cp = loss_cp + sc.mean() + lm
         loss_cp = loss_cp / len(self.coprime_cfgs)
-        return loss_imp, loss_cp
+        return loss_imp, loss_env_imp, loss_cp
 
 
 class GPUMelExtractor(nn.Module):
@@ -544,8 +554,8 @@ def main():
 
                 loss_g = 45.0 * loss_mel + 2.0 * loss_stft + adv_w * (1.0 * loss_adv + 2.0 * loss_fm)
                 if anti_comb_gpu is not None:
-                    loss_imp, loss_cp = anti_comb_gpu(wav_fake, wav_real)
-                    loss_g = loss_g + args.anti_comb_weight * (6.0 * loss_imp + 1.5 * loss_cp)
+                    loss_imp, loss_env_imp, loss_cp = anti_comb_gpu(wav_fake, wav_real)
+                    loss_g = loss_g + args.anti_comb_weight * (6.0 * loss_imp + 8.0 * loss_env_imp + 1.5 * loss_cp)
 
                 if torch.isfinite(loss_g):
                     opt_g.zero_grad(set_to_none=True)
