@@ -292,13 +292,11 @@ def main():
     parser.add_argument("--val-clips", type=int, default=4)
     parser.add_argument("--clip-sec", type=float, default=3.2)
     parser.add_argument("--max-minutes", type=float, default=55.0)
-    parser.add_argument("--work-dir", default="/dev/shm/noriko_step1")
+    parser.add_argument("--work-dir", default="/content/work_step1")
     parser.add_argument("--out-dir", default="/content/out_step1_noriko")
     args = parser.parse_args()
 
     t0 = time.perf_counter()
-    if not os.path.isdir("/dev/shm"):
-        args.work_dir = "/tmp/noriko_step1"
     os.makedirs(args.work_dir, exist_ok=True)
     os.makedirs(args.out_dir, exist_ok=True)
 
@@ -367,7 +365,9 @@ def main():
             + "\n".join(f"vtl.motor_file_to_audio_file({json.dumps(m)}, {json.dumps(w)})" for m, w in pairs)
         )
         try:
-            subprocess.run([sys.executable, "-c", py_code], env=env, check=True, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=90)
+            r_sub = subprocess.run([sys.executable, "-c", py_code], env=env, capture_output=True, text=True, timeout=90)
+            if r_sub.returncode != 0:
+                raise RuntimeError(f"VTL synth hata ({r_sub.returncode}): {(r_sub.stderr or r_sub.stdout)[-400:]}")
             losses = [clip_acoustic_loss(ci, load_wav_24k(w)) for ci, w in zip(clips_list, tmp_wavs)]
             return float(np.mean(losses))
         finally:
