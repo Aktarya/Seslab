@@ -1,0 +1,66 @@
+{
+  "speaker_file": "noriko_opt.speaker",
+  "dataset": "dataset-20h-noriko",
+  "method": "IPOP-CMA-ES ([0,1] normalize, 12 cekirdek, 8 klip/tur + Top-15 -> 16 tam + 4 val)",
+  "trials_completed": 876,
+  "noriko_median_f0_hz": 219.1,
+  "base_jd3_fast8": 12.8407,
+  "base_jd3_full16": 13.0074,
+  "base_jd3_val4": 12.8942,
+  "best_noriko_full16": 12.7937,
+  "best_noriko_val4": 13.0113,
+  "improvement_full16": 0.2137,
+  "improvement_val4": -0.1171,
+  "best_params_physical": {
+    "RT": 0.2835,
+    "RL": 1.0264,
+    "RF0": 212.6275,
+    "CL": 0.1568,
+    "palate_x": 1.0278,
+    "palate_z": 1.0436,
+    "palate_h": 1.0406,
+    "palate_angle": 1.0038,
+    "jaw_x": 1.0491,
+    "jaw_h": 1.0283,
+    "teeth_h": 0.9544
+  },
+  "top5_candidates": [
+    {
+      "rank": 1,
+      "trial": 807,
+      "fast8": 12.5437,
+      "full16": 12.8001,
+      "val4": 13.0759
+    },
+    {
+      "rank": 2,
+      "trial": 846,
+      "fast8": 12.544,
+      "full16": 12.8155,
+      "val4": 13.0524
+    },
+    {
+      "rank": 3,
+      "trial": 814,
+      "fast8": 12.545,
+      "full16": 12.7971,
+      "val4": 13.0707
+    },
+    {
+      "rank": 4,
+      "trial": 859,
+      "fast8": 12.5453,
+      "full16": 12.8046,
+      "val4": 13.0595
+    },
+    {
+      "rank": 5,
+      "trial": 860,
+      "fast8": 12.5465,
+      "full16": 12.8118,
+      "val4": 13.1124
+    }
+  ],
+  "elapsed_min": 121.0,
+  "timestamp": "22:24:02 (TR)"
+}
