@@ -22,6 +22,10 @@ on:
         description: 'Google Drive hedef veri seti klasoru'
         required: false
         default: 'Projeler/Seslab/datasets/dataset-20h-noriko'
+      resume:
+        description: 'Onceki Drive manifestinden devam et (true/false)'
+        required: false
+        default: 'false'
 
 jobs:
   build-noriko-20h:
@@ -43,6 +47,7 @@ jobs:
           SPK_THRESH: ${{ github.event.inputs.spk_thresh || '0.68' }}
           MAX_MIN: ${{ github.event.inputs.max_minutes || '75.0' }}
           DRIVE_FOLDER: ${{ github.event.inputs.drive_folder || 'Projeler/Seslab/datasets/dataset-20h-noriko' }}
+          RESUME_FLAG: ${{ github.event.inputs.resume || 'false' }}
         run: |
           pip install -q google-colab-cli
           mkdir -p out_bundle results /tmp/noriko_in
@@ -161,7 +166,7 @@ jobs:
                   "--work-dir /content/work_noriko "
                   "--out-dir /content/out_noriko "
                   "--drive-folder __DRIVE_FOLDER__ "
-                  "--upload-drive"
+                  "--upload-drive" + (" --resume" if "__RESUME__" == "true" else "")
               )
 
               run("tar -czf /content/noriko_media.tar.gz -C /content/out_noriko --exclude='*.tar' .")
@@ -183,6 +188,7 @@ jobs:
                     .replace("__SPK_THRESH__", "${SPK_THRESH}")
                     .replace("__MAX_MIN__", "${MAX_MIN}")
                     .replace("__DRIVE_FOLDER__", "${DRIVE_FOLDER}")
+                    .replace("__RESUME__", "${RESUME_FLAG}")
           )
           with open("/content/bg_runner.py", "w") as f:
               f.write(textwrap.dedent(runner).lstrip("\n"))
