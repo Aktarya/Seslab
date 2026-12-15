@@ -1,0 +1,26 @@
+{
+  "dataset": "dataset-20h-noriko",
+  "source_rss": "https://anchor.fm/s/1380f800/podcast/rss",
+  "sr": 24000,
+  "episodes_processed": 237,
+  "train_clips": 5815,
+  "train_hours": 17.793,
+  "val_clips": 20,
+  "val_minutes": 3.82,
+  "num_shards": 12,
+  "mean_spk_sim": 0.7587,
+  "min_spk_sim": 0.68,
+  "mean_contrast_db": 50.35,
+  "mean_silence_p10_db": -68.87,
+  "reject_stats": {
+    "spk_reject": 2261,
+    "clip_or_quiet": 103,
+    "noisy_floor": 250,
+    "low_contrast": 28,
+    "bad_speech_ratio": 1507,
+    "bad_rms": 509,
+    "too_short": 0
+  },
+  "elapsed_min": 75.7,
+  "timestamp": "16:27:01 (TR)"
+}
