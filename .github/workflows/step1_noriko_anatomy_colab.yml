@@ -13,12 +13,12 @@ on:
       max_minutes:
         description: 'Maksimum calisma suresi (dk)'
         required: false
-        default: '70.0'
+        default: '110.0'
 
 jobs:
   step1-noriko-anatomy:
     runs-on: ubuntu-latest
-    timeout-minutes: 120
+    timeout-minutes: 180
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
@@ -32,7 +32,7 @@ jobs:
           GDRIVE_CLIENT_SECRET: ${{ secrets.GDRIVE_CLIENT_SECRET }}
           GDRIVE_REFRESH_TOKEN: ${{ secrets.GDRIVE_REFRESH_TOKEN }}
           N_TRIALS: ${{ github.event.inputs.n_trials || '2000' }}
-          MAX_MIN: ${{ github.event.inputs.max_minutes || '70.0' }}
+          MAX_MIN: ${{ github.event.inputs.max_minutes || '110.0' }}
         run: |
           pip install -q google-colab-cli
           mkdir -p out_bundle results /tmp/s1_in
@@ -78,10 +78,10 @@ jobs:
           colab --auth=adc usage || true
 
           ALLOCATED_GPU=""
-          for ROUND in 1 2 3; do
+          for ROUND in 1 2 3 4; do
             if [ -n "$ALLOCATED_GPU" ]; then break; fi
-            echo "=== GPU AYIRMA TURU $ROUND/3 ==="
-            for G in L4 A100 T4; do
+            echo "=== GPU AYIRMA TURU $ROUND/4 ==="
+            for G in L4 A100; do
               if [ -n "$ALLOCATED_GPU" ]; then break; fi
               echo "=== GPU DENENIYOR: $G ==="
               if colab --auth=adc new -s "$SESSION" --gpu "$G"; then
@@ -92,8 +92,8 @@ jobs:
                 colab --auth=adc stop -s "$SESSION" >/dev/null 2>&1 || true
               fi
             done
-            if [ -z "$ALLOCATED_GPU" ] && [ "$ROUND" -lt 3 ]; then
-              sleep 30
+            if [ -z "$ALLOCATED_GPU" ] && [ "$ROUND" -lt 4 ]; then
+              sleep 45
             fi
           done
           if [ -z "$ALLOCATED_GPU" ]; then
@@ -145,7 +145,7 @@ jobs:
               run(
                   "python3 -u /content/Seslab/scripts/step1_noriko_anatomy_opt.py "
                   "--n-trials __N_TRIALS__ "
-                  "--fast-clips 8 --full-clips 16 --val-clips 4 --clip-sec 3.2 "
+                  "--fast-clips 8 --full-clips 16 --val-clips 4 --clip-sec 2.5 "
                   "--max-minutes __MAX_MIN__ "
                   "--out-dir /content/out_step1_noriko"
               )
