@@ -1,12 +1,13 @@
 #!/usr/bin/env python3
 """
-Seslab Faz 2 - Adim 1: Noriko Kadin Ses Yolu (VTL 2.4.2 Geometrik Glottis) Yuksek Hassasiyetli Anatomi Kalibrasyonu
-- 14 shard'lik 20 saatlik Noriko veri setinden cesitli bolumlerden 16 kalibrasyon klibi + gorulmemis validasyondan 4 test klibi secer.
+Seslab Faz 2 - Adim 1 (v2 - Resmi MRI Kadin W02 + Tam 17 Parametreli Anatomi):
+- Baslangic noktasi: Resmi VTL 2.4 MRI kadin anatomisi (W02_female_base.speaker).
+- 14 shard'lik 20 saatlik Noriko veri setinden cesitli bolumlerden 16 kalibrasyon + 4 gorulmemis validasyon klibi secer.
 - GPU uzerinde TensorTract2 + pyworld Harvest (100-500 Hz kadin F0) ile 30 motor yorungesi cikarir.
-- 11 sabit fiziksel anatomi parametresini (4 Geometrik Glottis + 7 damak/cene/dis olcegi) kadin ses yolu sinirlarinda
-  [0, 1] normalize uzayda 2000 turluk IPOP-CMA-ES ile (tum CPU cekirdeklerinde paralel /dev/shm iscileriyle) optimize eder.
-- En iyi 15 aday anatomiyi 16 tam klip + 4 gorulmemis validasyon klibinde yeniden olcerek kuresel kazanani secer.
-- Sonuc: noriko_opt.speaker (antalia_opt.speaker'a hic dokunulmaz!).
+- Tum 17 fiziksel anatomi parametresini (4 Geometrik Glottis + 4 Damak + 3 Cene/Dis + 2 Bogaz/Pharynx +
+  2 Girtlak/Epiglotis + 2 Dil/Velum/Dudak/Burun) [0, 1] normalize uzayda IPOP-CMA-ES ile optimize eder.
+- En iyi 15 aday anatomiyi 16 tam klip + 4 gorulmemis validasyon klibinde paralel dogrular.
+- Sonuc: noriko_w02_opt.speaker (antalia_opt.speaker ve onceki noriko_opt.speaker'a hic dokunulmaz!).
 """
 
 import os
@@ -57,20 +58,43 @@ optuna.logging.set_verbosity(optuna.logging.WARNING)
 
 SR = 24000
 
-# Kadin ses yolu (kisa vokal trakt + ince/kisa ses teli + tiz dinlenme F0) icin 11 fiziksel parametre siniri
+# Resmi MRI kadin W02 uzerinde TUM 17 fiziksel anatomi parametresi (4 glottis + 13 tam ses yolu organi)
 PARAM_BOUNDS = {
-    "RT": (0.18, 0.72),          # resting thickness
-    "RL": (0.55, 1.55),          # resting length (kadin ses teli daha kisa)
-    "RF0": (140.0, 320.0),       # resting F0 (kadin temel frekansi)
-    "CL": (0.08, 0.45),          # chink/cord length
-    "palate_x": (0.68, 1.05),    # damak X (vokal trakt uzunlugu)
-    "palate_z": (0.70, 1.10),    # damak Z (genislik)
-    "palate_h": (0.68, 1.15),    # damak yuksekligi
-    "palate_angle": (0.75, 1.25),
-    "jaw_x": (0.68, 1.05),       # cene X
-    "jaw_h": (0.68, 1.15),       # cene yuksekligi
-    "teeth_h": (0.68, 1.15),     # dis yuksekligi
+    # 1-4: Geometrik Glottis (Ses teli)
+    "RT": (0.22, 0.65),              # Rest thickness (W02: 0.40)
+    "RL": (0.70, 1.50),              # Rest length (W02: 1.20)
+    "RF0": (160.0, 300.0),           # Rest F0 (W02: 220.0)
+    "CL": (0.10, 0.45),              # Chink length (W02: 0.30)
+    # 5-8: Damak (Palate)
+    "palate_x": (0.82, 1.18),        # Damak uzunlugu X
+    "palate_z": (0.82, 1.18),        # Damak genisligi Z
+    "palate_h": (0.82, 1.18),        # Damak kubbe yuksekligi
+    "palate_angle": (0.85, 1.15),    # Damak acisi
+    # 9-11: Cene ve Disler (Jaw & Teeth)
+    "jaw_x": (0.82, 1.18),           # Cene uzunlugu X
+    "jaw_h": (0.82, 1.18),           # Cene yuksekligi
+    "teeth_h": (0.82, 1.18),         # Dis yuksekligi
+    # 12-13: Bogaz / Yutak (Pharynx & Subglottal)
+    "pharynx_depth": (0.82, 1.18),   # Bogaz ust/alt derinlik ve yan genislik
+    "pharynx_y": (0.84, 1.16),       # Bogaz dikey uzunluk + subglottal + top_rib_y
+    # 14-15: Girtlak ve Epiglotis (Larynx)
+    "larynx_scale": (0.82, 1.18),    # Girtlak boslugu derinlik + narrow/wide kontur
+    "epiglottis_scale": (0.82, 1.18),# Epiglotis genislik/yukseklik/derinlik
+    # 16-17: Dil/Velum/Dudak & Burun/Piriform Bosluk
+    "tongue_scale": (0.84, 1.16),    # Dil govde/uc yaricapi + velum uvula + dudak genisligi
+    "cavity_scale": (0.84, 1.16),    # Burun boslugu uzunlugu + piriform fossa
 }
+
+W02_CENTER_PHYS = {
+    "RT": 0.40, "RL": 1.20, "RF0": 220.0, "CL": 0.30,
+    "palate_x": 1.0, "palate_z": 1.0, "palate_h": 1.0, "palate_angle": 1.0,
+    "jaw_x": 1.0, "jaw_h": 1.0, "teeth_h": 1.0,
+    "pharynx_depth": 1.0, "pharynx_y": 1.0,
+    "larynx_scale": 1.0, "epiglottis_scale": 1.0,
+    "tongue_scale": 1.0, "cavity_scale": 1.0,
+}
+
+assert len(PARAM_BOUNDS) == 17, f"Expected 17 params, got {len(PARAM_BOUNDS)}"
 
 G_ALIASES = {
     "F0": ["f0", "fundamental_frequency"],
@@ -100,34 +124,103 @@ def denorm(u_dict):
     return {k: lo + u_dict[k] * (hi - lo) for k, (lo, hi) in PARAM_BOUNDS.items()}
 
 
+def norm01(p_dict):
+    return {k: float(np.clip((p_dict[k] - lo) / (hi - lo), 0.0, 1.0)) for k, (lo, hi) in PARAM_BOUNDS.items()}
+
+
+def _scale_attr(elem, key: str, factor: float):
+    if elem is not None and key in elem.attrib:
+        elem.attrib[key] = f"{float(elem.attrib[key]) * factor:.4f}"
+
+
+def _scale_points_str(points_str: str, factor: float) -> str:
+    vals = [float(tok) * factor for tok in points_str.strip().split()]
+    return " ".join(f"{v:.4g}" for v in vals) + " "
+
+
 def build_speaker_xml(base_spk_xml: str, out_xml_path: str, p: dict):
     root = ET.fromstring(base_spk_xml)
+    # 1-4: Geometric glottis static params
     for gm in root.findall(".//glottis_model"):
         if gm.attrib.get("type") == "Geometric glottis":
+            gm.attrib["selected"] = "1"
             for pm in gm.findall("./static_params/param"):
                 nm = pm.attrib.get("name")
                 if nm in p:
                     pm.attrib["neutral"] = f"{p[nm]:.6f}"
+        else:
+            gm.attrib["selected"] = "0"
+
     anat = root.find(".//anatomy")
     if anat is not None:
-        for tag in anat.findall(".//palate/*"):
-            if "x" in tag.attrib:
-                tag.attrib["x"] = f"{float(tag.attrib['x']) * p['palate_x']:.4f}"
-            if "z" in tag.attrib:
-                tag.attrib["z"] = f"{float(tag.attrib['z']) * p['palate_z']:.4f}"
-            if "palate_height" in tag.attrib:
-                tag.attrib["palate_height"] = f"{float(tag.attrib['palate_height']) * p['palate_h']:.4f}"
-            if "palate_angle_deg" in tag.attrib:
-                tag.attrib["palate_angle_deg"] = f"{float(tag.attrib['palate_angle_deg']) * p['palate_angle']:.4f}"
-            if "teeth_height" in tag.attrib:
-                tag.attrib["teeth_height"] = f"{float(tag.attrib['teeth_height']) * p['teeth_h']:.4f}"
-        for tag in anat.findall(".//jaw/*"):
-            if "x" in tag.attrib:
-                tag.attrib["x"] = f"{float(tag.attrib['x']) * p['jaw_x']:.4f}"
-            if "jaw_height" in tag.attrib:
-                tag.attrib["jaw_height"] = f"{float(tag.attrib['jaw_height']) * p['jaw_h']:.4f}"
-            if "teeth_height" in tag.attrib:
-                tag.attrib["teeth_height"] = f"{float(tag.attrib['teeth_height']) * p['teeth_h']:.4f}"
+        # 5-8: Palate (+ teeth_h)
+        for tag in anat.findall("./palate/*"):
+            _scale_attr(tag, "x", p["palate_x"])
+            _scale_attr(tag, "z", p["palate_z"])
+            _scale_attr(tag, "palate_height", p["palate_h"])
+            _scale_attr(tag, "palate_angle_deg", p["palate_angle"])
+            _scale_attr(tag, "teeth_height", p["teeth_h"])
+
+        # 9-11: Jaw (+ teeth_h)
+        jaw = anat.find("./jaw")
+        if jaw is not None:
+            _scale_attr(jaw, "fulcrum_x", p["jaw_x"])
+            _scale_attr(jaw, "rest_pos_y", p["jaw_h"])
+            for tag in jaw:
+                _scale_attr(tag, "x", p["jaw_x"])
+                _scale_attr(tag, "jaw_height", p["jaw_h"])
+                _scale_attr(tag, "teeth_height", p["teeth_h"])
+
+        # 12-13: Pharynx & Subglottal cavity
+        ph = anat.find("./pharynx")
+        if ph is not None:
+            _scale_attr(ph, "upper_depth", p["pharynx_depth"])
+            _scale_attr(ph, "lower_depth", p["pharynx_depth"])
+            _scale_attr(ph, "back_side_width", p["pharynx_depth"])
+            _scale_attr(ph, "top_rib_y", p["pharynx_y"])
+            _scale_attr(ph, "fulcrum_y", p["pharynx_y"])
+        subg = anat.find("./subglottal_cavity")
+        if subg is not None:
+            _scale_attr(subg, "length", p["pharynx_y"])
+
+        # 14-15: Larynx & Epiglottis
+        lx = anat.find("./larynx")
+        if lx is not None:
+            _scale_attr(lx, "upper_depth", p["larynx_scale"])
+            _scale_attr(lx, "lower_depth", p["larynx_scale"])
+            for sub_nm in ("narrow", "wide"):
+                sub = lx.find(f"./{sub_nm}")
+                if sub is not None and "points" in sub.attrib:
+                    sub.attrib["points"] = _scale_points_str(sub.attrib["points"], p["larynx_scale"])
+            _scale_attr(lx, "epiglottis_width", p["epiglottis_scale"])
+            _scale_attr(lx, "epiglottis_height", p["epiglottis_scale"])
+            _scale_attr(lx, "epiglottis_depth", p["epiglottis_scale"])
+
+        # 16: Tongue, Velum uvula & Lips
+        tg = anat.find("./tongue")
+        if tg is not None:
+            _scale_attr(tg.find("./tip"), "radius", p["tongue_scale"])
+            body = tg.find("./body")
+            _scale_attr(body, "radius_x", p["tongue_scale"])
+            _scale_attr(body, "radius_y", p["tongue_scale"])
+        vel = anat.find("./velum")
+        if vel is not None:
+            _scale_attr(vel, "uvula_width", p["tongue_scale"])
+            _scale_attr(vel, "uvula_height", p["tongue_scale"])
+            _scale_attr(vel, "uvula_depth", p["tongue_scale"])
+        lips = anat.find("./lips")
+        if lips is not None:
+            _scale_attr(lips, "width", p["tongue_scale"])
+
+        # 17: Nasal cavity & Piriform fossa
+        nas = anat.find("./nasal_cavity")
+        if nas is not None:
+            _scale_attr(nas, "length", p["cavity_scale"])
+        pir = anat.find("./piriform_fossa")
+        if pir is not None:
+            _scale_attr(pir, "length", p["cavity_scale"])
+            _scale_attr(pir, "volume", p["cavity_scale"])
+
     ET.ElementTree(root).write(out_xml_path, encoding="utf-8", xml_declaration=True)
 
 
@@ -141,7 +234,7 @@ def load_wav_24k(path: str) -> np.ndarray:
     return y
 
 
-def extract_true_f0_female(wav24: np.ndarray, n_out: int) -> np.ndarray:
+def extract_true_f0_female(wav24: np.ndarray, n_out: int):
     x64 = wav24.astype(np.float64)
     f0, t = pw.harvest(x64, SR, f0_floor=100.0, f0_ceil=500.0, frame_period=5.0)
     f0 = pw.stonemask(x64, f0, t, SR)
@@ -163,7 +256,6 @@ def prepare_motor_clip(tt2, wav_path: str, out_mot_path: str, max_sec: float, t_
         y = y[:, 0]
     if sr_in != SR:
         y = librosa.resample(y, orig_sr=sr_in, target_sr=SR)
-    # Aktif konusma bolgesini ortadan sec (max_sec)
     target_n = int(max_sec * SR)
     if len(y) > target_n:
         st = (len(y) - target_n) // 2
@@ -194,7 +286,6 @@ def prepare_motor_clip(tt2, wav_path: str, out_mot_path: str, max_sec: float, t_
     g_mat = np.stack([get_col(p["name"], p["standard"], float(p["min"]), float(p["max"]), G_ALIASES.get(p["name"])) for p in g_info], axis=1)
     t_mat = np.stack([get_col(p["name"], p["standard"], float(p["min"]), float(p["max"])) for p in t_info], axis=1)
 
-    # Gercek kadin F0'ini pyworld Harvest ile yerine koy (VTL erkek F0'ina sapmasin)
     true_f0, med_f0 = extract_true_f0_female(y, n_out)
     for gi, p in enumerate(g_info):
         if p["name"].upper() in ("F0", "FUNDAMENTAL_FREQUENCY"):
@@ -208,7 +299,6 @@ def prepare_motor_clip(tt2, wav_path: str, out_mot_path: str, max_sec: float, t_
             f.write(" ".join(f"{v:.5g}" for v in g_mat[i]) + "\n")
             f.write(" ".join(f"{v:.5g}" for v in t_mat[i]) + "\n")
 
-    # Referans akustik ozellikleri (100-band Log-Mel + MFCC 1..13) onceden hesapla
     ref_mel = librosa.power_to_db(librosa.feature.melspectrogram(y=y, sr=SR, n_fft=1024, hop_length=256, n_mels=100, fmin=0, fmax=12000))
     ref_mfcc = librosa.feature.mfcc(S=ref_mel, n_mfcc=14)[1:]
     return {
@@ -230,23 +320,28 @@ def clip_acoustic_loss(clip_info: dict, syn_y: np.ndarray) -> float:
     mx = float(np.max(np.abs(sy)))
     if mx < 1e-5 or not np.isfinite(mx):
         return 999.0
-    sy = sy / mx
+    sy = sy / mx * 0.92
     sm = librosa.power_to_db(librosa.feature.melspectrogram(y=sy, sr=SR, n_fft=1024, hop_length=256, n_mels=100, fmin=0, fmax=12000))
     rm = clip_info["ref_mel"]
     T = min(rm.shape[1], sm.shape[1])
-    mel_l1 = float(np.mean(np.abs(rm[:, :T] - sm[:, :T])))
-    s_mfcc = librosa.feature.mfcc(S=sm[:, :T], n_mfcc=14)[1:]
+    rm_t, sm_t = rm[:, :T], sm[:, :T]
+    # 1) Standart Mel100 (siddet + spektral egim korunur)
+    mel_l1 = float(np.mean(np.abs(rm_t - sm_t)))
+    # 2) Ortalama merkezlenmis spektral sekil (saf formant / tini uyumu)
+    rm_shape = rm_t - np.mean(rm_t, axis=0, keepdims=True)
+    sm_shape = sm_t - np.mean(sm_t, axis=0, keepdims=True)
+    shape_l1 = float(np.mean(np.abs(rm_shape - sm_shape)))
+    # 3) MFCC 1..13 (ses yolu zarf sekli)
+    s_mfcc = librosa.feature.mfcc(S=sm_t, n_mfcc=14)[1:]
     mfcc_l1 = float(np.mean(np.abs(clip_info["ref_mfcc"][:, :T] - s_mfcc)))
-    # Yuksek frekans (formant / kadin parlakligi) egim uyumu (ust 40 mel bandi)
-    hi_l1 = float(np.mean(np.abs(rm[60:, :T] - sm[60:, :T])))
-    return 0.50 * mel_l1 + 0.35 * mfcc_l1 + 0.15 * hi_l1
+    # 4) Yuksek frekans formant / parlaklik uyumu (ust 40 mel bandi)
+    hi_l1 = float(np.mean(np.abs(rm_t[60:, :] - sm_t[60:, :])))
+    return 0.35 * mel_l1 + 0.25 * shape_l1 + 0.25 * mfcc_l1 + 0.15 * hi_l1
 
 
 def download_calibration_clips(gd, drive_folder: str, work_dir: str, n_train: int = 16, n_val: int = 4):
-    """Drive'daki cesitli shard'lardan 16 egitim + 4 gorulmemis validasyon klibi ceker."""
     wav_dir = os.path.join(work_dir, "clips")
     os.makedirs(wav_dir, exist_ok=True)
-    # 1) Validasyon tar'indan 4 klip
     val_tar = os.path.join(work_dir, "noriko_24k_val.tar")
     gd.download_file(drive_folder, "noriko_24k_val.tar", val_tar)
     val_wavs = []
@@ -260,7 +355,6 @@ def download_calibration_clips(gd, drive_folder: str, work_dir: str, n_train: in
             val_wavs.append(out_p)
     os.remove(val_tar)
 
-    # 2) 4 farkli shard'dan (000, 004, 008, 012) dorder klip = 16 cesitli egitim klibi
     train_wavs = []
     shard_ids = [0, 4, 8, 12]
     per_shard = max(1, n_train // len(shard_ids))
@@ -270,7 +364,6 @@ def download_calibration_clips(gd, drive_folder: str, work_dir: str, n_train: in
         gd.download_file(drive_folder, sname, sp)
         with tarfile.open(sp, "r") as tf:
             members = [m for m in tf.getmembers() if m.name.endswith(".wav")]
-            # Klipleri farkli bolumlerden secmek icin esit aralikli ornekleme
             idxs = np.linspace(0, len(members) - 1, per_shard, dtype=int)
             for idx in idxs:
                 m = members[idx]
@@ -286,13 +379,14 @@ def download_calibration_clips(gd, drive_folder: str, work_dir: str, n_train: in
 def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("--drive-dataset-folder", default="Projeler/Seslab/datasets/dataset-20h-noriko")
-    parser.add_argument("--drive-dst-folder", default="Projeler/Seslab/models/step1-noriko-anatomy")
-    parser.add_argument("--n-trials", type=int, default=2000)
+    parser.add_argument("--drive-dst-folder", default="Projeler/Seslab/models/step1-noriko-w02-17p")
+    parser.add_argument("--base-speaker", default="/content/Seslab/results/W02_female_base.speaker")
+    parser.add_argument("--n-trials", type=int, default=1500)
     parser.add_argument("--fast-clips", type=int, default=8)
     parser.add_argument("--full-clips", type=int, default=16)
     parser.add_argument("--val-clips", type=int, default=4)
-    parser.add_argument("--clip-sec", type=float, default=3.2)
-    parser.add_argument("--max-minutes", type=float, default=55.0)
+    parser.add_argument("--clip-sec", type=float, default=2.5)
+    parser.add_argument("--max-minutes", type=float, default=110.0)
     parser.add_argument("--work-dir", default="/content/work_step1")
     parser.add_argument("--out-dir", default="/content/out_step1_noriko")
     args = parser.parse_args()
@@ -307,7 +401,18 @@ def main():
 
     n_cpus = os.cpu_count() or 4
     n_workers = min(12, max(2, n_cpus))
-    print(f"Seslab Adim 1 (Noriko Kadin Anatomi) | n_trials={args.n_trials} | cpus={n_cpus} | workers={n_workers} | clips={args.fast_clips}/{args.full_clips}+{args.val_clips} val | clip_sec={args.clip_sec}", flush=True)
+    print(
+        f"Seslab Adim 1 v2 (W02 MRI Kadin + 17 Parametre) | n_trials={args.n_trials} | "
+        f"cpus={n_cpus} | workers={n_workers} | clips={args.fast_clips}/{args.full_clips}+{args.val_clips} val | clip_sec={args.clip_sec}",
+        flush=True,
+    )
+
+    if not os.path.isfile(args.base_speaker):
+        raise FileNotFoundError(f"Resmi W02 taban dosyasi bulunamadi: {args.base_speaker}")
+    with open(args.base_speaker, "r", encoding="utf-8") as f:
+        base_spk_xml = f.read()
+    with open(vtl.DEFAULT_SPEAKER_PATH, "r", encoding="utf-8") as f:
+        jd3_spk_xml = f.read()
 
     # 1) Klipleri indir
     train_wavs, val_wavs = download_calibration_clips(gd, args.drive_dataset_folder, args.work_dir, args.full_clips, args.val_clips)
@@ -336,7 +441,7 @@ def main():
     med_f0_all = float(np.median([c["med_f0_hz"] for c in train_clips]))
     print(f"Noriko medyan F0 = {med_f0_all:.1f} Hz | {len(train_clips)} egitim + {len(val_clips)} validasyon motoru hazir ({(time.perf_counter()-t0)/60:.1f} dk)", flush=True)
 
-    # 3) Izole VTL worker paketleri (/dev/shm uzerinde sifir disk gecikmesi)
+    # 3) Izole VTL worker paketleri
     pkg_src = os.path.dirname(os.path.abspath(vtl.__file__))
     worker_dirs = []
     worker_locks = [threading.Lock() for _ in range(n_workers)]
@@ -345,9 +450,6 @@ def main():
         wdest = os.path.join(wroot, "vocaltractlab_cython")
         shutil.copytree(pkg_src, wdest, dirs_exist_ok=True)
         worker_dirs.append((wroot, os.path.join(wdest, "resources", "JD3.speaker")))
-
-    with open(vtl.DEFAULT_SPEAKER_PATH, "r", encoding="utf-8") as f:
-        base_spk_xml = f.read()
 
     def synth_batch_worker(wid: int, spk_xml_path: str, clips_list: list) -> float:
         wroot, wspk = worker_dirs[wid]
@@ -360,7 +462,6 @@ def main():
             wout = os.path.join(args.work_dir, f"w{wid}_c{idx_c}_{threading.get_ident()}.wav")
             pairs.append((ci["mot_path"], wout))
             tmp_wavs.append(wout)
-        # Tek Python subprocess icinde tum klipleri sentezle (subprocess acma maliyetini 8x dusurur!)
         py_code = (
             "import vocaltractlab_cython as vtl\n"
             + "\n".join(f"vtl.motor_file_to_audio_file({json.dumps(m)}, {json.dumps(w)})" for m, w in pairs)
@@ -376,19 +477,6 @@ def main():
                 if os.path.exists(w):
                     os.remove(w)
 
-    def synth_single(wid: int, spk_xml_path: str, mot_path: str, out_wav: str):
-        wroot, wspk = worker_dirs[wid]
-        shutil.copyfile(spk_xml_path, wspk)
-        env = dict(os.environ)
-        env["PYTHONPATH"] = wroot + (":" + env["PYTHONPATH"] if env.get("PYTHONPATH") else "")
-        cmd = f"import vocaltractlab_cython as vtl; vtl.motor_file_to_audio_file({json.dumps(mot_path)}, {json.dumps(out_wav)})"
-        subprocess.run([sys.executable, "-c", cmd], env=env, check=True, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=60)
-
-    # Baslangic JD3 kayiplari
-    jd3_spk = os.path.join(args.work_dir, "jd3_orig.speaker")
-    with open(jd3_spk, "w", encoding="utf-8") as f:
-        f.write(base_spk_xml)
-
     def synth_batch_parallel(spk_xml_path: str, clips_list: list) -> float:
         chunks = [[] for _ in range(min(n_workers, len(clips_list)))]
         for idx_c, ci in enumerate(clips_list):
@@ -403,20 +491,48 @@ def main():
         tot_n = sum(n for _, n in res)
         return float(tot_loss / max(1, tot_n))
 
-    fast_subset = train_clips[:args.fast_clips]
-    t_b0 = time.perf_counter()
-    base_fast_loss = synth_batch_worker(0, jd3_spk, fast_subset)
-    t_b1 = time.perf_counter()
-    base_full_loss = synth_batch_parallel(jd3_spk, train_clips)
-    base_val_loss = synth_batch_parallel(jd3_spk, val_clips)
-    print(f"BASLANGIC JD3 (Erkek): fast8={base_fast_loss:.3f} ({t_b1-t_b0:.1f}s/1-core) | full16={base_full_loss:.3f} | val4={base_val_loss:.3f} ({time.perf_counter()-t_b1:.1f}s parallel)", flush=True)
+    def synth_single(wid: int, spk_xml_path: str, mot_path: str, out_wav: str):
+        wroot, wspk = worker_dirs[wid]
+        shutil.copyfile(spk_xml_path, wspk)
+        env = dict(os.environ)
+        env["PYTHONPATH"] = wroot + (":" + env["PYTHONPATH"] if env.get("PYTHONPATH") else "")
+        cmd = f"import vocaltractlab_cython as vtl; vtl.motor_file_to_audio_file({json.dumps(mot_path)}, {json.dumps(out_wav)})"
+        r_sub = subprocess.run([sys.executable, "-c", cmd], env=env, capture_output=True, text=True, timeout=120)
+        if r_sub.returncode != 0:
+            raise RuntimeError(f"VTL single synth hata: {(r_sub.stderr or r_sub.stdout)[-400:]}")
 
-    # 4) 2000 Turluk IPOP-CMA-ES Arama (12 cekirdek paralel)
-    print(f"=== FAZ 2: {args.n_trials} Tur IPOP-CMA-ES Kadin Anatomi Optimizasyonu ({args.fast_clips} klip/tur) ===", flush=True)
+    # Baslangic JD3 (Erkek) ve W02 (Resmi MRI Kadin) kayiplari
+    jd3_spk = os.path.join(args.work_dir, "jd3_orig.speaker")
+    w02_spk = os.path.join(args.work_dir, "w02_base.speaker")
+    with open(jd3_spk, "w", encoding="utf-8") as f:
+        f.write(jd3_spk_xml)
+    with open(w02_spk, "w", encoding="utf-8") as f:
+        f.write(base_spk_xml)
+
+    fast_subset = train_clips[:args.fast_clips]
+    jd3_full_loss = synth_batch_parallel(jd3_spk, train_clips)
+    jd3_val_loss = synth_batch_parallel(jd3_spk, val_clips)
+    print(f"REFERANS JD3 (Erkek):     full16={jd3_full_loss:.3f} | val4={jd3_val_loss:.3f}", flush=True)
+
+    t_b0 = time.perf_counter()
+    w02_fast_loss = synth_batch_worker(0, w02_spk, fast_subset)
+    t_b1 = time.perf_counter()
+    w02_full_loss = synth_batch_parallel(w02_spk, train_clips)
+    w02_val_loss = synth_batch_parallel(w02_spk, val_clips)
+    print(
+        f"BASLANGIC W02 (MRI Kadin): fast8={w02_fast_loss:.3f} ({t_b1-t_b0:.1f}s/1-core) | "
+        f"full16={w02_full_loss:.3f} | val4={w02_val_loss:.3f} ({time.perf_counter()-t_b1:.1f}s parallel)",
+        flush=True,
+    )
+
+    # 4) IPOP-CMA-ES 17-Parametreli Tam Anatomi Optimizasyonu
+    print(f"=== FAZ 2: {args.n_trials} Tur IPOP-CMA-ES 17-Parametre Kadin Anatomi Optimizasyonu ===", flush=True)
     sampler = optuna.samplers.CmaEsSampler(seed=42, restart_strategy="ipop")
     study = optuna.create_study(direction="minimize", sampler=sampler)
+    # 0. turu dogrudan resmi W02 merkezinden baslat
+    study.enqueue_trial(norm01(W02_CENTER_PHYS))
 
-    best_seen = [base_fast_loss]
+    best_seen = [w02_fast_loss]
     done_cnt = [0]
     cnt_lock = threading.Lock()
     deadline = t0 + args.max_minutes * 60.0
@@ -444,7 +560,7 @@ def main():
                 best_seen[0] = loss
             if done_cnt[0] % 100 == 0:
                 el_m = (time.perf_counter() - t0) / 60.0
-                print(f"  Tur {done_cnt[0]:4d}/{args.n_trials} | En Iyi (8 klip): {best_seen[0]:.4f} (JD3: {base_fast_loss:.4f}) | {el_m:.1f} dk", flush=True)
+                print(f"  Tur {done_cnt[0]:4d}/{args.n_trials} | En Iyi (8 klip): {best_seen[0]:.4f} (W02: {w02_fast_loss:.4f}) | {el_m:.1f} dk", flush=True)
         return loss
 
     study.optimize(objective, n_trials=args.n_trials, n_jobs=n_workers, timeout=int(args.max_minutes * 60))
@@ -454,10 +570,10 @@ def main():
     valid_trials = sorted([t for t in study.trials if t.value is not None and t.value < 900], key=lambda t: t.value)
     top_candidates = valid_trials[:15]
 
+    best_score = 999.0
     best_full = 999.0
-    best_p = None
-    best_u = None
     best_val = 999.0
+    best_p = W02_CENTER_PHYS
     cand_results = []
     for rank, tr in enumerate(top_candidates):
         p = denorm(tr.params)
@@ -465,89 +581,92 @@ def main():
         build_speaker_xml(base_spk_xml, cspk, p)
         fl = synth_batch_parallel(cspk, train_clips)
         vl = synth_batch_parallel(cspk, val_clips)
+        # Genelleme guvencesi: 0.70*full16 + 0.30*val4
+        comb = 0.70 * fl + 0.30 * vl
         cand_results.append({"rank": rank + 1, "trial": tr.number, "fast8": round(tr.value, 4), "full16": round(fl, 4), "val4": round(vl, 4)})
         print(f"  Aday #{rank+1:2d} (trial {tr.number:4d}): fast8={tr.value:.4f} | full16={fl:.4f} | val4={vl:.4f}", flush=True)
-        if fl < best_full:
+        if comb < best_score:
+            best_score = comb
             best_full = fl
             best_val = vl
             best_p = p
-            best_u = tr.params
         if os.path.exists(cspk):
             os.remove(cspk)
 
-    # 6) Kazanan noriko_opt.speaker kaydet + oncesi/sonrasi ornek sesler + grafik
-    opt_spk_path = os.path.join(args.out_dir, "noriko_opt.speaker")
+    # 6) Kazanan noriko_w02_opt.speaker kaydet + oncesi/sonrasi ornek sesler + grafik
+    opt_spk_path = os.path.join(args.out_dir, "noriko_w02_opt.speaker")
     build_speaker_xml(base_spk_xml, opt_spk_path, best_p)
 
-    # Ilk gorulmemis validasyon klibinde (6 sn) once/sonra kiyaslama sesi
     v0 = val_clips[0]
     shutil.copy2(v0["ref_wav"], os.path.join(args.out_dir, "noriko_step1_ref_val.wav"))
-    vtl_before_raw = os.path.join(args.work_dir, "vtl_before_44k.wav")
+    vtl_w02_raw = os.path.join(args.work_dir, "vtl_w02_44k.wav")
     vtl_after_raw = os.path.join(args.work_dir, "vtl_after_44k.wav")
-    synth_single(0, jd3_spk, v0["mot_path"], vtl_before_raw)
+    synth_single(0, w02_spk, v0["mot_path"], vtl_w02_raw)
     synth_single(0, opt_spk_path, v0["mot_path"], vtl_after_raw)
-    y_bef = load_wav_24k(vtl_before_raw)
+    y_w02 = load_wav_24k(vtl_w02_raw)
     y_aft = load_wav_24k(vtl_after_raw)
-    sf.write(os.path.join(args.out_dir, "noriko_step1_vtl_once_jd3.wav"), y_bef / (np.max(np.abs(y_bef)) + 1e-6) * 0.9, SR, subtype="PCM_16")
-    sf.write(os.path.join(args.out_dir, "noriko_step1_vtl_sonra_noriko.wav"), y_aft / (np.max(np.abs(y_aft)) + 1e-6) * 0.9, SR, subtype="PCM_16")
+    sf.write(os.path.join(args.out_dir, "noriko_step1_vtl_once_w02.wav"), y_w02 / (np.max(np.abs(y_w02)) + 1e-6) * 0.9, SR, subtype="PCM_16")
+    sf.write(os.path.join(args.out_dir, "noriko_step1_vtl_sonra_noriko_w02.wav"), y_aft / (np.max(np.abs(y_aft)) + 1e-6) * 0.9, SR, subtype="PCM_16")
 
-    # Grafik: Yakinsama + Oncesi/Sonrasi Spektral Zarf
+    # Grafik: Yakinsama + 100-Band Spektral Uyum
     hist = [t.value for t in study.trials if t.value is not None and t.value < 900]
     fig, axes = plt.subplots(1, 2, figsize=(12, 4.3))
     axes[0].plot(hist, color="#2563eb", alpha=0.25, label="Deneme Kaybi (8 klip)")
     if hist:
         axes[0].plot(np.minimum.accumulate(hist), color="#dc2626", lw=2.2, label=f"En Iyi ({min(hist):.3f})")
-    axes[0].axhline(base_fast_loss, color="#64748b", ls="--", label=f"JD3 Baslangic ({base_fast_loss:.3f})")
-    axes[0].set_title(f"Noriko Adim 1: {len(hist)} Tur IPOP-CMA-ES Yakinsama")
+    axes[0].axhline(w02_fast_loss, color="#64748b", ls="--", label=f"W02 MRI Kadin ({w02_fast_loss:.3f})")
+    axes[0].set_title(f"Noriko W02 + 17 Parametre: {len(hist)} Tur IPOP-CMA-ES")
     axes[0].set_xlabel("Deneme")
-    axes[0].set_ylabel("Birlesik Mel100 + MFCC + HiFreq Kaybi")
+    axes[0].set_ylabel("Birlesik Mel100 + Sekil + MFCC + HiFreq")
     axes[0].legend()
     axes[0].grid(alpha=0.3)
 
-    # Ortalama 100-band Mel profili (Gercek vs JD3 vs Noriko_opt)
     m_ref = np.mean(v0["ref_mel"], axis=1)
-    m_bef = np.mean(librosa.power_to_db(librosa.feature.melspectrogram(y=y_bef/(np.max(np.abs(y_bef))+1e-6), sr=SR, n_fft=1024, hop_length=256, n_mels=100, fmin=0, fmax=12000)), axis=1)
-    m_aft = np.mean(librosa.power_to_db(librosa.feature.melspectrogram(y=y_aft/(np.max(np.abs(y_aft))+1e-6), sr=SR, n_fft=1024, hop_length=256, n_mels=100, fmin=0, fmax=12000)), axis=1)
+    m_w02 = np.mean(librosa.power_to_db(librosa.feature.melspectrogram(y=y_w02/(np.max(np.abs(y_w02))+1e-6)*0.92, sr=SR, n_fft=1024, hop_length=256, n_mels=100, fmin=0, fmax=12000)), axis=1)
+    m_aft = np.mean(librosa.power_to_db(librosa.feature.melspectrogram(y=y_aft/(np.max(np.abs(y_aft))+1e-6)*0.92, sr=SR, n_fft=1024, hop_length=256, n_mels=100, fmin=0, fmax=12000)), axis=1)
     axes[1].plot(m_ref, color="#0f172a", lw=2.2, label="Gercek Noriko (Val)")
-    axes[1].plot(m_bef, color="#94a3b8", ls="--", lw=1.6, label=f"JD3 Erkek (val4={base_val_loss:.3f})")
-    axes[1].plot(m_aft, color="#16a34a", lw=2.0, label=f"Noriko_opt (val4={best_val:.3f})")
-    axes[1].set_title("Gorulmemis Validasyon Klibinde 100-Band Spektral Uyum")
+    axes[1].plot(m_w02, color="#94a3b8", ls="--", lw=1.6, label=f"W02 MRI Kadin (val4={w02_val_loss:.3f})")
+    axes[1].plot(m_aft, color="#16a34a", lw=2.0, label=f"Noriko_W02_17p (val4={best_val:.3f})")
+    axes[1].set_title("Gorulmemis Validasyonda 100-Band Spektral Uyum")
     axes[1].set_xlabel("Mel Bandi (0 -> 12 kHz)")
     axes[1].set_ylabel("Ortalama dB")
     axes[1].legend()
     axes[1].grid(alpha=0.3)
 
     plt.tight_layout()
-    plt.savefig(os.path.join(args.out_dir, "step1_noriko_anatomy_grafik.png"), dpi=140)
+    plt.savefig(os.path.join(args.out_dir, "step1_noriko_w02_grafik.png"), dpi=140)
     plt.close(fig)
 
     summary = {
-        "speaker_file": "noriko_opt.speaker",
+        "speaker_file": "noriko_w02_opt.speaker",
+        "base_template": "W02_female_base.speaker (Official VTL 2.4 MRI Female)",
+        "num_anatomy_params": len(PARAM_BOUNDS),
         "dataset": "dataset-20h-noriko",
-        "method": f"IPOP-CMA-ES ([0,1] normalize, {n_workers} cekirdek, {args.fast_clips} klip/tur + Top-15 -> {args.full_clips} tam + {args.val_clips} val)",
         "trials_completed": len(hist),
         "noriko_median_f0_hz": round(med_f0_all, 1),
-        "base_jd3_fast8": round(base_fast_loss, 4),
-        "base_jd3_full16": round(base_full_loss, 4),
-        "base_jd3_val4": round(base_val_loss, 4),
+        "ref_jd3_full16": round(jd3_full_loss, 4),
+        "ref_jd3_val4": round(jd3_val_loss, 4),
+        "base_w02_fast8": round(w02_fast_loss, 4),
+        "base_w02_full16": round(w02_full_loss, 4),
+        "base_w02_val4": round(w02_val_loss, 4),
         "best_noriko_full16": round(best_full, 4),
         "best_noriko_val4": round(best_val, 4),
-        "improvement_full16": round(base_full_loss - best_full, 4),
-        "improvement_val4": round(base_val_loss - best_val, 4),
+        "improvement_vs_jd3_full16": round(jd3_full_loss - best_full, 4),
+        "improvement_vs_w02_full16": round(w02_full_loss - best_full, 4),
+        "improvement_vs_w02_val4": round(w02_val_loss - best_val, 4),
         "best_params_physical": {k: round(float(v), 4) for k, v in best_p.items()},
         "top5_candidates": cand_results[:5],
         "elapsed_min": round((time.perf_counter() - t0) / 60.0, 1),
         "timestamp": (datetime.datetime.utcnow() + datetime.timedelta(hours=3)).strftime("%H:%M:%S (TR)"),
     }
-    sum_p = os.path.join(args.out_dir, "step1_noriko_anatomy.json")
+    sum_p = os.path.join(args.out_dir, "step1_noriko_w02_anatomy.json")
     with open(sum_p, "w", encoding="utf-8") as f:
         json.dump(summary, f, ensure_ascii=False, indent=2)
 
-    # Drive'a yukle
     gd.upload_file(opt_spk_path, args.drive_dst_folder)
     gd.upload_file(sum_p, args.drive_dst_folder)
-    print(f"[DRIVE OK] {args.drive_dst_folder}/noriko_opt.speaker", flush=True)
-    print("\n=== ADIM 1 NORIKO ANATOMI OZET ===", flush=True)
+    print(f"[DRIVE OK] {args.drive_dst_folder}/noriko_w02_opt.speaker", flush=True)
+    print("\n=== ADIM 1 NORIKO W02-17P ANATOMI OZET ===", flush=True)
     print(json.dumps(summary, ensure_ascii=False, indent=2), flush=True)
 
 
