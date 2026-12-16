@@ -1,0 +1,76 @@
+{
+  "speaker_file": "noriko_w02_opt.speaker",
+  "base_template": "W02_female_base.speaker (Official VTL 2.4 MRI Female)",
+  "num_anatomy_params": 17,
+  "dataset": "dataset-20h-noriko",
+  "trials_completed": 1462,
+  "noriko_median_f0_hz": 219.1,
+  "ref_jd3_full16": 11.7775,
+  "ref_jd3_val4": 11.6619,
+  "base_w02_fast8": 12.2361,
+  "base_w02_full16": 12.5874,
+  "base_w02_val4": 12.4431,
+  "best_noriko_full16": 11.1779,
+  "best_noriko_val4": 11.4218,
+  "improvement_vs_jd3_full16": 0.5996,
+  "improvement_vs_w02_full16": 1.4095,
+  "improvement_vs_w02_val4": 1.0214,
+  "best_params_physical": {
+    "RT": 0.2917,
+    "RL": 0.8302,
+    "RF0": 182.9734,
+    "CL": 0.3378,
+    "palate_x": 1.1771,
+    "palate_z": 1.1657,
+    "palate_h": 0.9334,
+    "palate_angle": 0.9583,
+    "jaw_x": 1.1477,
+    "jaw_h": 1.1115,
+    "teeth_h": 1.1022,
+    "pharynx_depth": 0.9218,
+    "pharynx_y": 1.1366,
+    "larynx_scale": 1.0295,
+    "epiglottis_scale": 1.0428,
+    "tongue_scale": 1.0852,
+    "cavity_scale": 0.8758
+  },
+  "top5_candidates": [
+    {
+      "rank": 1,
+      "trial": 1440,
+      "fast8": 10.8944,
+      "full16": 11.1777,
+      "val4": 11.4714
+    },
+    {
+      "rank": 2,
+      "trial": 1363,
+      "fast8": 10.8972,
+      "full16": 11.1742,
+      "val4": 11.4685
+    },
+    {
+      "rank": 3,
+      "trial": 1449,
+      "fast8": 10.8974,
+      "full16": 11.1874,
+      "val4": 11.4909
+    },
+    {
+      "rank": 4,
+      "trial": 1384,
+      "fast8": 10.8986,
+      "full16": 11.1793,
+      "val4": 11.4558
+    },
+    {
+      "rank": 5,
+      "trial": 1448,
+      "fast8": 10.9005,
+      "full16": 11.1873,
+      "val4": 11.4353
+    }
+  ],
+  "elapsed_min": 248.2,
+  "timestamp": "20:05:57 (TR)"
+}
