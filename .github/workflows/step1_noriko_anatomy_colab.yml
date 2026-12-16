@@ -18,13 +18,14 @@ on:
 jobs:
   step1-noriko-anatomy:
     runs-on: ubuntu-latest
-    timeout-minutes: 180
+    timeout-minutes: 340
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
         with:
           python-version: '3.12'
-      - name: Colab CLI (L4->A100->T4) uzerinde Noriko Adim 1 Anatomi Kalibrasyonu
+      - name: Colab CLI (L4->A100) uzerinde Noriko Adim 1 Anatomi Kalibrasyonu
+        id: colab_step
         env:
           COLAB_REFRESH_TOKEN: ${{ secrets.COLAB_REFRESH_TOKEN }}
           GITHUB_REPOSITORY: ${{ github.repository }}
@@ -78,9 +79,9 @@ jobs:
           colab --auth=adc usage || true
 
           ALLOCATED_GPU=""
-          for ROUND in 1 2 3 4; do
+          for ROUND in 1 2; do
             if [ -n "$ALLOCATED_GPU" ]; then break; fi
-            echo "=== GPU AYIRMA TURU $ROUND/4 ==="
+            echo "=== GPU AYIRMA TURU $ROUND/2 ==="
             for G in L4 A100; do
               if [ -n "$ALLOCATED_GPU" ]; then break; fi
               echo "=== GPU DENENIYOR: $G ==="
@@ -92,13 +93,14 @@ jobs:
                 colab --auth=adc stop -s "$SESSION" >/dev/null 2>&1 || true
               fi
             done
-            if [ -z "$ALLOCATED_GPU" ] && [ "$ROUND" -lt 4 ]; then
-              sleep 45
+            if [ -z "$ALLOCATED_GPU" ] && [ "$ROUND" -lt 2 ]; then
+              sleep 30
             fi
           done
           if [ -z "$ALLOCATED_GPU" ]; then
-            echo "HATA: GPU ayrilamadi!"
-            exit 1
+            echo "UYARI: Colab L4/A100 su an dolu! Otomatik olarak GitHub Actions (4 vCPU, 0 CU) yedegine geciliyor..."
+            echo "colab_ok=false" >> "$GITHUB_OUTPUT"
+            exit 0
           fi
 
           sleep 5
@@ -257,6 +259,25 @@ jobs:
           colab --auth=adc download -s "$SESSION" /content/step1_noriko_media.tar.gz ./out_bundle/step1_noriko_media.tar.gz
           tar -xzf ./out_bundle/step1_noriko_media.tar.gz -C ./out_bundle/
           ls -la ./out_bundle/
+          cp -f out_bundle/noriko_w02_opt.speaker results/noriko_w02_opt.speaker 2>/dev/null || true
+          cp -f out_bundle/step1_noriko_w02_anatomy.json results/step1_noriko_w02_anatomy.json 2>/dev/null || true
+          cp -f out_bundle/*.wav out_bundle/*.png results/ 2>/dev/null || true
+          echo "colab_ok=true" >> "$GITHUB_OUTPUT"
+
+      - name: GitHub Actions (4 vCPU, 0 CU) Yedek Noriko Adim 1 Kalibrasyonu
+        if: steps.colab_step.outputs.colab_ok != 'true'
+        env:
+          GDRIVE_CLIENT_ID: ${{ secrets.GDRIVE_CLIENT_ID }}
+          GDRIVE_CLIENT_SECRET: ${{ secrets.GDRIVE_CLIENT_SECRET }}
+          GDRIVE_REFRESH_TOKEN: ${{ secrets.GDRIVE_REFRESH_TOKEN }}
+          N_TRIALS: ${{ github.event.inputs.n_trials || '1500' }}
+        run: |
+          set -e
+          echo "=== GITHUB ACTIONS 4-vCPU YEDEK CALISTIRMA BASLIYOR (0 CU) ==="
+          pip install -q --index-url https://download.pytorch.org/whl/cpu torch torchaudio
+          pip install -q vocaltractlab-cython tensortract2 optuna cmaes soundfile librosa pyworld scipy matplotlib google-auth google-api-python-client
+          mkdir -p out_bundle results /tmp/work_step1
+          python3 -u scripts/step1_noriko_anatomy_opt.py             --base-speaker results/W02_female_base.speaker             --n-trials "${N_TRIALS}"             --fast-clips 8 --full-clips 16 --val-clips 4 --clip-sec 2.5             --max-minutes 240.0             --work-dir /tmp/work_step1             --out-dir ./out_bundle
           cp -f out_bundle/noriko_w02_opt.speaker results/noriko_w02_opt.speaker 2>/dev/null || true
           cp -f out_bundle/step1_noriko_w02_anatomy.json results/step1_noriko_w02_anatomy.json 2>/dev/null || true
           cp -f out_bundle/*.wav out_bundle/*.png results/ 2>/dev/null || true
