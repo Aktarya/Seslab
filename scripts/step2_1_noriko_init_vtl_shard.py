@@ -40,6 +40,9 @@ torchaudio.load = _sf_load
 if not hasattr(torchaudio, "list_audio_backends"):
     torchaudio.list_audio_backends = lambda: ["soundfile"]
 
+if not hasattr(torch.jit, 'script'):
+    torch.jit.script = lambda fn, *a, **kw: fn
+
 import vocaltractlab_cython as vtl
 from tensortract2 import TensorTract2
 
