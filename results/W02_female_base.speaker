@@ -43,25 +43,25 @@
       <piriform_fossa length="2.5000" volume="1.5000" />
       <subglottal_cavity length="16.0000" />
       <nasal_cavity length="11.4000" />
-      <param index="0" name="HX" min="0.000" max="1.000" neutral="0.000" positive_velocity_factor="1.000" negative_velocity_factor="1.000" />
-      <param index="1" name="HY" min="-6.000" max="-3.500" neutral="-3.900" positive_velocity_factor="1.000" negative_velocity_factor="1.000" />
-      <param index="2" name="JX" min="-0.500" max="0.000" neutral="0.000" positive_velocity_factor="1.000" negative_velocity_factor="1.000" />
-      <param index="3" name="JA" min="-7.000" max="0.000" neutral="-2.000" positive_velocity_factor="1.000" negative_velocity_factor="1.000" />
-      <param index="4" name="LP" min="-1.000" max="1.000" neutral="-0.070" positive_velocity_factor="1.000" negative_velocity_factor="1.000" />
-      <param index="5" name="LD" min="-2.000" max="4.000" neutral="0.950" positive_velocity_factor="1.000" negative_velocity_factor="1.000" />
-      <param index="6" name="VS" min="0.000" max="1.000" neutral="0.000" positive_velocity_factor="1.000" negative_velocity_factor="1.000" />
-      <param index="7" name="VO" min="-0.100" max="1.500" neutral="-0.100" positive_velocity_factor="1.000" negative_velocity_factor="1.000" />
-      <param index="8" name="TCX" min="-3.000" max="4.000" neutral="-0.400" positive_velocity_factor="1.000" negative_velocity_factor="1.000" />
-      <param index="9" name="TCY" min="-3.000" max="1.000" neutral="-1.460" positive_velocity_factor="1.000" negative_velocity_factor="1.000" />
-      <param index="10" name="TTX" min="1.500" max="5.500" neutral="3.500" positive_velocity_factor="1.000" negative_velocity_factor="1.000" />
-      <param index="11" name="TTY" min="-3.000" max="2.500" neutral="-1.000" positive_velocity_factor="1.000" negative_velocity_factor="1.000" />
-      <param index="12" name="TBX" min="-3.000" max="4.000" neutral="2.000" positive_velocity_factor="1.000" negative_velocity_factor="1.000" />
-      <param index="13" name="TBY" min="-3.000" max="5.000" neutral="0.500" positive_velocity_factor="1.000" negative_velocity_factor="1.000" />
-      <param index="14" name="TRX" min="-4.000" max="2.000" neutral="0.000" positive_velocity_factor="1.000" negative_velocity_factor="1.000" />
-      <param index="15" name="TRY" min="-6.000" max="0.000" neutral="0.000" positive_velocity_factor="1.000" negative_velocity_factor="1.000" />
-      <param index="16" name="TS1" min="0.000" max="1.000" neutral="0.000" positive_velocity_factor="1.000" negative_velocity_factor="1.000" />
-      <param index="17" name="TS2" min="0.000" max="1.000" neutral="0.000" positive_velocity_factor="1.000" negative_velocity_factor="1.000" />
-      <param index="18" name="TS3" min="-1.000" max="1.000" neutral="0.000" positive_velocity_factor="1.000" negative_velocity_factor="1.000" />
+      <param index="0" name="HX" description="Hyoid position (horz.)" unit="cm" min="0.000" max="1.000" neutral="1.000" positive_velocity_factor="1.000" negative_velocity_factor="1.000" />
+      <param index="1" name="HY" description="Hyoid position (vert.)" unit="cm" min="-6.000" max="-3.500" neutral="-3.900" positive_velocity_factor="1.000" negative_velocity_factor="1.000" />
+      <param index="2" name="JX" description="Jaw position (horz.)" unit="cm" min="-0.500" max="0.000" neutral="0.000" positive_velocity_factor="1.000" negative_velocity_factor="1.000" />
+      <param index="3" name="JA" description="Jaw angle" unit="deg." min="-7.000" max="0.000" neutral="-2.000" positive_velocity_factor="1.000" negative_velocity_factor="1.000" />
+      <param index="4" name="LP" description="Lip protrusion" unit="cm" min="-1.000" max="1.000" neutral="-0.070" positive_velocity_factor="1.000" negative_velocity_factor="1.000" />
+      <param index="5" name="LD" description="Lip distance" unit="cm" min="-2.000" max="4.000" neutral="0.950" positive_velocity_factor="1.000" negative_velocity_factor="1.000" />
+      <param index="6" name="VS" description="Velum shape" unit="" min="0.000" max="1.000" neutral="0.000" positive_velocity_factor="1.000" negative_velocity_factor="1.000" />
+      <param index="7" name="VO" description="Velum opening" unit="cm^2" min="-0.100" max="1.000" neutral="-0.100" positive_velocity_factor="1.000" negative_velocity_factor="1.000" />
+      <param index="8" name="TCX" description="Tongue body (horz.)" unit="cm" min="-3.000" max="4.000" neutral="-0.400" positive_velocity_factor="1.000" negative_velocity_factor="1.000" />
+      <param index="9" name="TCY" description="Tongue body (vert.)" unit="cm" min="-3.000" max="1.000" neutral="-1.460" positive_velocity_factor="1.000" negative_velocity_factor="1.000" />
+      <param index="10" name="TTX" description="Tongue tip (horz.)" unit="cm" min="1.500" max="5.500" neutral="3.500" positive_velocity_factor="1.000" negative_velocity_factor="1.000" />
+      <param index="11" name="TTY" description="Tongue tip (vert.)" unit="cm" min="-3.000" max="2.500" neutral="-1.000" positive_velocity_factor="1.000" negative_velocity_factor="1.000" />
+      <param index="12" name="TBX" description="Tongue blade (horz.)" unit="cm" min="-3.000" max="4.000" neutral="2.000" positive_velocity_factor="1.000" negative_velocity_factor="1.000" />
+      <param index="13" name="TBY" description="Tongue blade (vert.)" unit="cm" min="-3.000" max="5.000" neutral="0.500" positive_velocity_factor="1.000" negative_velocity_factor="1.000" />
+      <param index="14" name="TRX" description="Tongue root (horz.)" unit="cm" min="-4.000" max="2.000" neutral="0.000" positive_velocity_factor="1.000" negative_velocity_factor="1.000" />
+      <param index="15" name="TRY" description="Tongue root (vert.)" unit="cm" min="-6.000" max="0.000" neutral="0.000" positive_velocity_factor="1.000" negative_velocity_factor="1.000" />
+      <param index="16" name="TS1" description="Tongue side elevation 1" unit="cm" min="0.000" max="1.000" neutral="0.000" positive_velocity_factor="1.000" negative_velocity_factor="1.000" />
+      <param index="17" name="TS2" description="Tongue side elevation 2" unit="cm" min="0.000" max="1.000" neutral="0.000" positive_velocity_factor="1.000" negative_velocity_factor="1.000" />
+      <param index="18" name="TS3" description="Tongue side elevation 3" unit="cm" min="-1.000" max="1.000" neutral="0.000" positive_velocity_factor="1.000" negative_velocity_factor="1.000" />
     </anatomy>
     <shapes>
       <shape name="a">
