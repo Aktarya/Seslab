@@ -257,8 +257,8 @@ jobs:
           colab --auth=adc download -s "$SESSION" /content/step1_noriko_media.tar.gz ./out_bundle/step1_noriko_media.tar.gz
           tar -xzf ./out_bundle/step1_noriko_media.tar.gz -C ./out_bundle/
           ls -la ./out_bundle/
-          cp -f out_bundle/noriko_opt.speaker results/noriko_opt.speaker 2>/dev/null || true
-          cp -f out_bundle/step1_noriko_anatomy.json results/step1_noriko_anatomy.json 2>/dev/null || true
+          cp -f out_bundle/noriko_w02_opt.speaker results/noriko_w02_opt.speaker 2>/dev/null || true
+          cp -f out_bundle/step1_noriko_w02_anatomy.json results/step1_noriko_w02_anatomy.json 2>/dev/null || true
           cp -f out_bundle/*.wav out_bundle/*.png results/ 2>/dev/null || true
 
       - name: Ses, grafik ve speaker paketini Artifact olarak yukle
@@ -267,20 +267,20 @@ jobs:
         with:
           name: step1-noriko-anatomy-results
           path: |
-            results/noriko_opt.speaker
-            results/step1_noriko_anatomy.json
-            results/step1_noriko_anatomy_grafik.png
+            results/noriko_w02_opt.speaker
+            results/step1_noriko_w02_anatomy.json
+            results/step1_noriko_w02_grafik.png
             results/noriko_step1_*.wav
           if-no-files-found: ignore
 
-      - name: noriko_opt.speaker dosyasini repoya kaydet
+      - name: noriko_w02_opt.speaker dosyasini repoya kaydet
         if: success()
         run: |
-          if [ -f results/noriko_opt.speaker ]; then
+          if [ -f results/noriko_w02_opt.speaker ]; then
             git config user.name "github-actions[bot]"
             git config user.email "github-actions[bot]@users.noreply.github.com"
-            git add results/noriko_opt.speaker results/step1_noriko_anatomy.json
-            git commit -m "feat: Noriko kadin ses yolu (noriko_opt.speaker, 2000 tur CMA-ES)" || true
+            git add results/noriko_w02_opt.speaker results/step1_noriko_w02_anatomy.json
+            git commit -m "feat: Noriko W02 MRI kadin ses yolu (noriko_w02_opt.speaker, 17-parametre CMA-ES)" || true
             git pull --rebase || true
             git push || true
           fi
