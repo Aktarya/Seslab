@@ -74,9 +74,9 @@ jobs:
           colab --auth=adc usage || true
 
           ALLOCATED_GPU=""
-          for ROUND in 1 2 3; do
+          for ROUND in 1 2 3 4 5; do
             if [ -n "$ALLOCATED_GPU" ]; then break; fi
-            echo "=== GPU AYIRMA TURU $ROUND/3 (Oncelik: L4 -> A100) ==="
+            echo "=== GPU AYIRMA TURU $ROUND/5 (Oncelik: L4 -> A100) ==="
             for G in L4 A100; do
               if [ -n "$ALLOCATED_GPU" ]; then break; fi
               echo "=== GPU DENENIYOR: $G ==="
@@ -88,12 +88,12 @@ jobs:
                 colab --auth=adc stop -s "$SESSION" >/dev/null 2>&1 || true
               fi
             done
-            if [ -z "$ALLOCATED_GPU" ] && [ "$ROUND" -lt 3 ]; then
-              sleep 45
+            if [ -z "$ALLOCATED_GPU" ] && [ "$ROUND" -lt 5 ]; then
+              sleep 60
             fi
           done
           if [ -z "$ALLOCATED_GPU" ]; then
-            echo "HATA: Colab L4 ve A100 3 turda da alinamadi!"
+            echo "HATA: Colab L4 ve A100 5 turda da alinamadi!"
             exit 1
           fi
 
