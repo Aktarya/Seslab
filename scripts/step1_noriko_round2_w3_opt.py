@@ -649,7 +649,7 @@ def main():
     stage_reports = {}
     all_hist = []
 
-    def run_block(stage_name: str, keys: list, metric_key: str, n_trials: int, sigma0: float, use_sv: bool, seed: int):
+    def run_block(stage_name: str, keys: list, metric_key: str, n_trials: int, sigma0: float, use_sv: bool, seed: int, block_max_min: float = 18.0):
         nonlocal cur_phys
         print(f"\n=== {stage_name} ({len(keys)}p: {', '.join(keys)} | hedef={metric_key} | {n_trials} tur) ===", flush=True)
         spk_init = os.path.join(args.work_dir, f"{stage_name}_init.speaker")
@@ -667,10 +667,11 @@ def main():
         study = optuna.create_study(direction="minimize", sampler=sampler)
         study.enqueue_trial(x0_u)
         stage_hist = []
+        block_deadline = min(deadline, time.perf_counter() + block_max_min * 60.0)
 
         def objective(trial):
             nonlocal best_fast, best_full, best_stage_phys
-            if time.perf_counter() > deadline:
+            if time.perf_counter() > block_deadline:
                 study.stop()
                 return best_fast
             u = {k: trial.suggest_float(k, 0.0, 1.0) for k in keys}
@@ -681,7 +682,8 @@ def main():
                 build_speaker_xml(base_spk_xml, spk_p, cand)
                 m_fast = eval_speaker(spk_p, train_clips[:args.fast_clips], compute_sv=use_sv)
                 lf = m_fast[metric_key]
-                if lf < best_fast + 0.05:
+                if lf < best_fast:
+                    best_fast = lf
                     m_full = eval_speaker(spk_p, train_clips, compute_sv=use_sv)
                     lfull = m_full[metric_key]
                     if lfull < best_full:
@@ -693,8 +695,6 @@ def main():
                             f"(fark={init_full - lfull:+.4f}){sv_str} | {(time.perf_counter()-t0)/60:.1f} dk",
                             flush=True,
                         )
-                if lf < best_fast:
-                    best_fast = lf
                 stage_hist.append((trial.number, lf, best_fast))
                 if (trial.number + 1) % 50 == 0:
                     print(f"  {stage_name} {trial.number+1}/{n_trials} | best_fast={best_fast:.4f} | best_full={best_full:.4f} | {(time.perf_counter()-t0)/60:.1f} dk", flush=True)
@@ -735,10 +735,10 @@ def main():
         )
 
     # 4-ASAMALI PARCALI OPTIMIZASYON (A -> B1 -> B2 -> C)
-    run_block("Blok_A_Glottis", BLOCK_A_KEYS, "A_glottis", args.trials_a, sigma0=0.16, use_sv=False, seed=101)
-    run_block("Blok_B1_ArkaBoru_LTAS", BLOCK_B1_KEYS, "B1_ltas", args.trials_b1, sigma0=0.15, use_sv=False, seed=202)
-    run_block("Blok_B2_OnAgiz_Formant", BLOCK_B2_KEYS, "B2_formant", args.trials_b2, sigma0=0.15, use_sv=False, seed=303)
-    run_block("Blok_C_OrtakCila_WavLM", ALL_17_KEYS, "C_total", args.trials_c, sigma0=0.07, use_sv=True, seed=404)
+    run_block("Blok_A_Glottis", BLOCK_A_KEYS, "A_glottis", min(args.trials_a, 160), sigma0=0.16, use_sv=False, seed=101, block_max_min=15.0)
+    run_block("Blok_B1_ArkaBoru_LTAS", BLOCK_B1_KEYS, "B1_ltas", min(args.trials_b1, 180), sigma0=0.15, use_sv=False, seed=202, block_max_min=18.0)
+    run_block("Blok_B2_OnAgiz_Formant", BLOCK_B2_KEYS, "B2_formant", min(args.trials_b2, 220), sigma0=0.15, use_sv=False, seed=303, block_max_min=22.0)
+    run_block("Blok_C_OrtakCila_WavLM", ALL_17_KEYS, "C_total", min(args.trials_c, 180), sigma0=0.07, use_sv=True, seed=404, block_max_min=20.0)
 
     final_spk_p = os.path.join(args.out_dir, "noriko_w02_round2_opt.speaker")
     build_speaker_xml(base_spk_xml, final_spk_p, cur_phys)
