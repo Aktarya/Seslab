@@ -1,4 +1,4 @@
-name: Faz 2 Adim 1 (Tur 2 Kontrol) - noriko_w02_opt + W3 400.9Hz Motorlari (L4->A100->Actions)
+name: Faz 2 Adim 1 (Tur 2 Parcali A-B1-B2-C + WavLM-SV) - Colab L4->A100
 
 permissions:
   contents: write
@@ -6,35 +6,29 @@ permissions:
 on:
   workflow_dispatch:
     inputs:
-      n_trials:
-        description: 'IPOP-CMA-ES deneme sayisi'
-        required: false
-        default: '1000'
       max_minutes:
-        description: 'Colab maksimum sure (dk)'
+        description: 'Maksimum calisma suresi (dk)'
         required: false
-        default: '60.0'
+        default: '75.0'
 
 jobs:
   step1-noriko-round2-w3:
     runs-on: ubuntu-latest
-    timeout-minutes: 240
+    timeout-minutes: 180
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
         with:
           python-version: '3.12'
 
-      - name: Colab CLI (L4->A100) uzerinde Tur 2 Anatomi Kontrolu
-        id: colab_step
+      - name: Colab CLI (L4->A100) uzerinde Parcali Tur 2 Anatomi + WavLM-SV
         env:
           COLAB_REFRESH_TOKEN: ${{ secrets.COLAB_REFRESH_TOKEN }}
           GITHUB_REPOSITORY: ${{ github.repository }}
           GDRIVE_CLIENT_ID: ${{ secrets.GDRIVE_CLIENT_ID }}
           GDRIVE_CLIENT_SECRET: ${{ secrets.GDRIVE_CLIENT_SECRET }}
           GDRIVE_REFRESH_TOKEN: ${{ secrets.GDRIVE_REFRESH_TOKEN }}
-          N_TRIALS: ${{ github.event.inputs.n_trials || '1000' }}
-          MAX_MIN: ${{ github.event.inputs.max_minutes || '60.0' }}
+          MAX_MIN: ${{ github.event.inputs.max_minutes || '75.0' }}
         run: |
           pip install -q google-colab-cli
           mkdir -p out_bundle results /tmp/s1r2_in
@@ -80,9 +74,9 @@ jobs:
           colab --auth=adc usage || true
 
           ALLOCATED_GPU=""
-          for ROUND in 1 2; do
+          for ROUND in 1 2 3; do
             if [ -n "$ALLOCATED_GPU" ]; then break; fi
-            echo "=== GPU AYIRMA TURU $ROUND/2 (Oncelik: L4 -> A100) ==="
+            echo "=== GPU AYIRMA TURU $ROUND/3 (Oncelik: L4 -> A100) ==="
             for G in L4 A100; do
               if [ -n "$ALLOCATED_GPU" ]; then break; fi
               echo "=== GPU DENENIYOR: $G ==="
@@ -94,14 +88,13 @@ jobs:
                 colab --auth=adc stop -s "$SESSION" >/dev/null 2>&1 || true
               fi
             done
-            if [ -z "$ALLOCATED_GPU" ] && [ "$ROUND" -lt 2 ]; then
-              sleep 30
+            if [ -z "$ALLOCATED_GPU" ] && [ "$ROUND" -lt 3 ]; then
+              sleep 45
             fi
           done
           if [ -z "$ALLOCATED_GPU" ]; then
-            echo "UYARI: Colab L4/A100 su an dolu! Otomatik olarak GitHub Actions (4 vCPU, 0 CU) yedegine geciliyor..."
-            echo "colab_ok=false" >> "$GITHUB_OUTPUT"
-            exit 0
+            echo "HATA: Colab L4 ve A100 3 turda da alinamadi!"
+            exit 1
           fi
 
           sleep 5
@@ -143,12 +136,12 @@ jobs:
 
               run("rm -rf /content/Seslab /content/work_step1_r2 /content/out_step1_noriko_r2 /content/step1_noriko_r2_media.tar.gz")
               run("git clone --depth 1 https://github.com/__REPO__.git /content/Seslab")
-              run("pip install -q vocaltractlab-cython optuna cmaes soundfile librosa scipy matplotlib google-auth google-api-python-client")
+              run("pip install -q vocaltractlab-cython transformers optuna cmaes soundfile librosa scipy matplotlib google-auth google-api-python-client")
 
               run(
                   "python3 -u /content/Seslab/scripts/step1_noriko_round2_w3_opt.py "
                   "--base-speaker /content/Seslab/results/noriko_w02_opt.speaker "
-                  "--n-trials __N_TRIALS__ "
+                  "--trials-a 200 --trials-b1 250 --trials-b2 350 --trials-c 200 "
                   "--fast-clips 8 --full-clips 16 --val-clips 4 --clip-sec 2.5 "
                   "--max-minutes __MAX_MIN__ "
                   "--work-dir /content/work_step1_r2 "
@@ -170,7 +163,6 @@ jobs:
 
           runner = (
               runner.replace("__REPO__", "${GITHUB_REPOSITORY}")
-                    .replace("__N_TRIALS__", "${N_TRIALS}")
                     .replace("__MAX_MIN__", "${MAX_MIN}")
           )
           with open("/content/bg_runner.py", "w") as f:
@@ -252,7 +244,7 @@ jobs:
                   else:
                       print(line, flush=True)
               if st == "OK":
-                  print("=== ADIM 1 TUR-2 KONTROL BASARIYLA TAMAMLANDI ===", flush=True)
+                  print("=== ADIM 1 TUR-2 PARCALI OPTIMIZASYON BASARIYLA TAMAMLANDI ===", flush=True)
                   raise SystemExit(0)
               if st == "ERR" or alive == "False":
                   print(f"=== ADIM 1 TUR-2 SONLANDI (st={st}, alive={alive}) ===", flush=True)
@@ -262,29 +254,6 @@ jobs:
           colab --auth=adc download -s "$SESSION" /content/step1_noriko_r2_media.tar.gz ./out_bundle/step1_noriko_r2_media.tar.gz
           tar -xzf ./out_bundle/step1_noriko_r2_media.tar.gz -C ./out_bundle/
           ls -la ./out_bundle/
-          cp -f out_bundle/* results/ 2>/dev/null || true
-          echo "colab_ok=true" >> "$GITHUB_OUTPUT"
-
-      - name: GitHub Actions (4 vCPU, 0 CU) Yedek Tur 2 Kontrol
-        if: steps.colab_step.outputs.colab_ok != 'true'
-        env:
-          GDRIVE_CLIENT_ID: ${{ secrets.GDRIVE_CLIENT_ID }}
-          GDRIVE_CLIENT_SECRET: ${{ secrets.GDRIVE_CLIENT_SECRET }}
-          GDRIVE_REFRESH_TOKEN: ${{ secrets.GDRIVE_REFRESH_TOKEN }}
-          N_TRIALS: ${{ github.event.inputs.n_trials || '1000' }}
-        run: |
-          set -e
-          echo "=== GITHUB ACTIONS 4-vCPU YEDEK CALISTIRMA BASLIYOR (0 CU) ==="
-          pip install -q --index-url https://download.pytorch.org/whl/cpu torch
-          pip install -q vocaltractlab-cython optuna cmaes soundfile librosa scipy matplotlib google-auth google-api-python-client
-          mkdir -p out_bundle results /tmp/work_step1_r2
-          python3 -u scripts/step1_noriko_round2_w3_opt.py \
-            --base-speaker results/noriko_w02_opt.speaker \
-            --n-trials "${N_TRIALS}" \
-            --fast-clips 8 --full-clips 16 --val-clips 4 --clip-sec 2.5 \
-            --max-minutes 120.0 \
-            --work-dir /tmp/work_step1_r2 \
-            --out-dir ./out_bundle
           cp -f out_bundle/* results/ 2>/dev/null || true
 
       - name: Tur 2 ses, grafik ve speaker paketini Artifact olarak yukle
