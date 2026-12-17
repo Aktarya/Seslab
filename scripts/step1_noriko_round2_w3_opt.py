@@ -284,7 +284,7 @@ def extract_spectral_bundle(y: np.ndarray):
     mel_db = librosa.power_to_db(MEL_BASIS_100 @ S_pow, ref=1.0)
     mfcc = librosa.feature.mfcc(S=mel_db, n_mfcc=14)[1:]  # (13, T)
     flat = librosa.feature.spectral_flatness(S=S_mag + 1e-8)[0]  # (T,)
-    rms = librosa.feature.rms(S=S_mag)[0]  # (T,)
+    rms = librosa.feature.rms(S=S_mag, frame_length=1024)[0]  # (T,)
 
     # Bant ortalamalari (dB) -> Glottis spektral egim imzasi
     e_low = np.mean(S_db[IDX_LOW, :], axis=0)
