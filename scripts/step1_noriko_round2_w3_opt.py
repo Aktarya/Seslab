@@ -230,27 +230,40 @@ def read_base_glottis_center(base_spk_xml: str) -> dict:
 
 
 def download_calibration_clips(gd, drive_folder: str, work_dir: str, n_train: int = 16, n_val: int = 4):
-    wav_dir = os.path.join(work_dir, "cal_wavs")
+    wav_dir = os.path.join(work_dir, "clips")
     os.makedirs(wav_dir, exist_ok=True)
-    trn_tar = os.path.join(work_dir, "noriko_train_shard_000.tar")
-    val_tar = os.path.join(work_dir, "noriko_val.tar")
-    gd.download_file(drive_folder, "noriko_train_shard_000.tar", trn_tar)
-    gd.download_file(drive_folder, "noriko_val.tar", val_tar)
+    val_tar = os.path.join(work_dir, "noriko_24k_val.tar")
+    gd.download_file(drive_folder, "noriko_24k_val.tar", val_tar)
+    val_wavs = []
+    with tarfile.open(val_tar, "r") as tf:
+        members = sorted([m for m in tf.getmembers() if m.name.endswith(".wav")], key=lambda x: x.name)
+        step = max(1, len(members) // max(1, n_val))
+        for m in members[::step][:n_val]:
+            out_p = os.path.join(wav_dir, f"val_{os.path.basename(m.name)}")
+            with tf.extractfile(m) as src_f, open(out_p, "wb") as dst_f:
+                shutil.copyfileobj(src_f, dst_f)
+            val_wavs.append(out_p)
+    os.remove(val_tar)
 
-    def extract_n(tar_path, prefix, count):
-        out_paths = []
-        with tarfile.open(tar_path, "r") as tf:
+    train_wavs = []
+    shard_ids = [0, 4, 8, 12]
+    per_shard = max(1, n_train // len(shard_ids))
+    for sid in shard_ids:
+        sname = f"noriko_24k_shard_{sid:03d}.tar"
+        sp = os.path.join(work_dir, sname)
+        gd.download_file(drive_folder, sname, sp)
+        with tarfile.open(sp, "r") as tf:
             members = sorted([m for m in tf.getmembers() if m.name.endswith(".wav")], key=lambda x: x.name)
-            step = max(1, len(members) // max(1, count))
-            chosen = members[::step][:count]
-            for i, m in enumerate(chosen):
-                op = os.path.join(wav_dir, f"{prefix}_{i:02d}.wav")
-                with open(op, "wb") as f:
-                    f.write(tf.extractfile(m).read())
-                out_paths.append(op)
-        return out_paths
-
-    return extract_n(trn_tar, "trn", n_train), extract_n(val_tar, "val", n_val)
+            idxs = np.linspace(0, len(members) - 1, per_shard, dtype=int)
+            for idx in idxs:
+                m = members[idx]
+                out_p = os.path.join(wav_dir, f"trn_s{sid:02d}_{os.path.basename(m.name)}")
+                with tf.extractfile(m) as src_f, open(out_p, "wb") as dst_f:
+                    shutil.copyfileobj(src_f, dst_f)
+                train_wavs.append(out_p)
+        os.remove(sp)
+    print(f"Klipler hazir: {len(train_wavs)} kalibrasyon + {len(val_wavs)} gorulmemis validasyon", flush=True)
+    return train_wavs[:n_train], val_wavs[:n_val]
 
 
 # -------------------- FIZIKSEL OLCEKLI AKUSTIK ANALIZ (UNLU MASKELI) --------------------
