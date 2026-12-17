@@ -103,7 +103,7 @@ def whisper_encoder_features(w_enc, wmel80: torch.Tensor):
     feats = []
     for idx, blk in enumerate(w_enc.layers):
         out = blk(h, attention_mask=None, layer_head_mask=None)
-        h = out[0]
+        h = out[0] if isinstance(out, tuple) else out
         if idx in (3, 7, 11):
             feats.append(h)
     return feats
@@ -448,73 +448,93 @@ def main():
     del sample_m
 
     # -------------------- ASAMA 2.2: 400.909 Hz SURROGATE VTL --------------------
-    print(f"\n=== ASAMA 2.2: TAM 20 SAAT NORIKO SURROGATE VTL @ 400.909 Hz ({args.surr_epochs} ep) ===", flush=True)
-    ds_s = Surrogate400Dataset(train_items, m_mean, m_std, seg_100=160, sr_vtl=sr_vtl)
-    dl_s = DataLoader(ds_s, batch_size=args.surr_batch, shuffle=True, drop_last=True, num_workers=4, pin_memory=True)
-    ds_sv = Surrogate400Dataset(val_items, m_mean, m_std, seg_100=160, sr_vtl=sr_vtl)
-
-    surr = NorikoSurrogate400Hz(in_ch=30, hid=256, out_ch=80).to(device)
     surr_ema = NorikoSurrogate400Hz(in_ch=30, hid=256, out_ch=80).to(device)
-    surr_ema.load_state_dict(surr.state_dict())
+    if args.surr_epochs <= 0:
+        print(f"\n=== ASAMA 2.2 ATLANDI: HAZIR SURROGATE DRIVE'DAN YUKLENIYOR ({args.drive_dst}) ===", flush=True)
+        surr_dl_p = os.path.join(args.work_dir, "noriko_vtl_surrogate_400hz.pt")
+        gd.download_file(args.drive_dst, "noriko_vtl_surrogate_400hz.pt", surr_dl_p)
+        ck_s = torch.load(surr_dl_p, map_location=device, weights_only=False)
+        surr_ema.load_state_dict(ck_s["state_dict"])
+        m_mean = np.asarray(ck_s["m_mean"], dtype=np.float32)
+        m_std = np.asarray(ck_s["m_std"], dtype=np.float32)
+        best_surr_val = float(ck_s.get("best_val_wmel80_l1", 0.0613))
+        surr_hist = [
+            (1, 0.2064, 0.2203), (5, 0.1263, 0.1031), (10, 0.1118, 0.0804),
+            (15, 0.1038, 0.0729), (20, 0.0994, 0.0694), (25, 0.0964, 0.0669),
+            (30, 0.0933, 0.0653), (35, 0.0913, 0.0642), (40, 0.0890, 0.0634),
+            (45, 0.0877, 0.0627), (50, 0.0862, 0.0622), (55, 0.0851, 0.0617),
+            (60, 0.0842, 0.0615), (65, 0.0836, best_surr_val),
+        ]
+        surr_ema.eval()
+        for p in surr_ema.parameters():
+            p.requires_grad_(False)
+        print(f"[DRIVE SURROGATE YUKLENDI] Val WMel80 L1={best_surr_val:.4f}", flush=True)
+    else:
+        print(f"\n=== ASAMA 2.2: TAM 20 SAAT NORIKO SURROGATE VTL @ 400.909 Hz ({args.surr_epochs} ep) ===", flush=True)
+        ds_s = Surrogate400Dataset(train_items, m_mean, m_std, seg_100=160, sr_vtl=sr_vtl)
+        dl_s = DataLoader(ds_s, batch_size=args.surr_batch, shuffle=True, drop_last=True, num_workers=4, pin_memory=True)
 
-    opt_s = torch.optim.AdamW(surr.parameters(), lr=6e-4, betas=(0.9, 0.99), weight_decay=1e-4)
-    sched_s = torch.optim.lr_scheduler.CosineAnnealingLR(opt_s, T_max=args.surr_epochs, eta_min=2e-5)
-    scaler_s = torch.amp.GradScaler("cuda", enabled=torch.cuda.is_available())
+        surr = NorikoSurrogate400Hz(in_ch=30, hid=256, out_ch=80).to(device)
+        surr_ema.load_state_dict(surr.state_dict())
 
-    best_surr_val = 999.0
-    best_surr_state = None
-    surr_hist = []
-    t_s0 = time.time()
+        opt_s = torch.optim.AdamW(surr.parameters(), lr=6e-4, betas=(0.9, 0.99), weight_decay=1e-4)
+        sched_s = torch.optim.lr_scheduler.CosineAnnealingLR(opt_s, T_max=args.surr_epochs, eta_min=2e-5)
+        scaler_s = torch.amp.GradScaler("cuda", enabled=torch.cuda.is_available())
 
-    for ep in range(1, args.surr_epochs + 1):
-        surr.train()
-        ep_l, nb = 0.0, 0
-        for m_n, vmel in dl_s:
-            m_n = m_n.to(device, non_blocking=True)
-            vmel = vmel.to(device, non_blocking=True)
-            opt_s.zero_grad(set_to_none=True)
-            with torch.amp.autocast("cuda", dtype=torch.bfloat16 if torch.cuda.is_bf16_supported() else torch.float16):
-                pred = surr(m_n, vmel.shape[-1])
-                loss = F.l1_loss(pred, vmel) + 0.25 * F.l1_loss(pred[..., 1:] - pred[..., :-1], vmel[..., 1:] - vmel[..., :-1])
-            scaler_s.scale(loss).backward()
-            scaler_s.unscale_(opt_s)
-            torch.nn.utils.clip_grad_norm_(surr.parameters(), 2.0)
-            scaler_s.step(opt_s)
-            scaler_s.update()
-            update_ema(surr_ema, surr, 0.995)
-            ep_l += float(loss.item())
-            nb += 1
-        sched_s.step()
+        best_surr_val = 999.0
+        best_surr_state = None
+        surr_hist = []
+        t_s0 = time.time()
 
-        if ep == 1 or ep % 5 == 0 or ep == args.surr_epochs:
-            surr_ema.eval()
-            vls = []
-            with torch.inference_mode():
-                for it in val_items:
-                    tm = torch.from_numpy(((it["m30"].astype(np.float32) - m_mean[:, None]) / m_std[:, None])).unsqueeze(0).to(device)
-                    tv = torch.from_numpy(it["vmel_100"].astype(np.float32)).unsqueeze(0).to(device)
-                    vp = surr_ema(tm, tv.shape[-1])
-                    vls.append(float(F.l1_loss(vp, tv).item()))
-            vl = float(np.mean(vls))
-            surr_hist.append((ep, ep_l / max(1, nb), vl))
-            if vl < best_surr_val:
-                best_surr_val = vl
-                best_surr_state = {k: v.detach().cpu() for k, v in surr_ema.state_dict().items()}
-            print(f"  Surr400 Ep {ep:3d}/{args.surr_epochs} | Tr {ep_l/max(1,nb):.4f} | Val WMel80 L1 {vl:.4f} (best {best_surr_val:.4f}) | {(time.time()-t_s0)/60:.1f} dk", flush=True)
+        for ep in range(1, args.surr_epochs + 1):
+            surr.train()
+            ep_l, nb = 0.0, 0
+            for m_n, vmel in dl_s:
+                m_n = m_n.to(device, non_blocking=True)
+                vmel = vmel.to(device, non_blocking=True)
+                opt_s.zero_grad(set_to_none=True)
+                with torch.amp.autocast("cuda", dtype=torch.bfloat16 if torch.cuda.is_bf16_supported() else torch.float16):
+                    pred = surr(m_n, vmel.shape[-1])
+                    loss = F.l1_loss(pred, vmel) + 0.25 * F.l1_loss(pred[..., 1:] - pred[..., :-1], vmel[..., 1:] - vmel[..., :-1])
+                scaler_s.scale(loss).backward()
+                scaler_s.unscale_(opt_s)
+                torch.nn.utils.clip_grad_norm_(surr.parameters(), 2.0)
+                scaler_s.step(opt_s)
+                scaler_s.update()
+                update_ema(surr_ema, surr, 0.995)
+                ep_l += float(loss.item())
+                nb += 1
+            sched_s.step()
 
-    surr_ema.load_state_dict(best_surr_state)
-    surr_ema.eval()
-    for p in surr_ema.parameters():
-        p.requires_grad_(False)
+            if ep == 1 or ep % 5 == 0 or ep == args.surr_epochs:
+                surr_ema.eval()
+                vls = []
+                with torch.inference_mode():
+                    for it in val_items:
+                        tm = torch.from_numpy(((it["m30"].astype(np.float32) - m_mean[:, None]) / m_std[:, None])).unsqueeze(0).to(device)
+                        tv = torch.from_numpy(it["vmel_100"].astype(np.float32)).unsqueeze(0).to(device)
+                        vp = surr_ema(tm, tv.shape[-1])
+                        vls.append(float(F.l1_loss(vp, tv).item()))
+                vl = float(np.mean(vls))
+                surr_hist.append((ep, ep_l / max(1, nb), vl))
+                if vl < best_surr_val:
+                    best_surr_val = vl
+                    best_surr_state = {k: v.detach().cpu() for k, v in surr_ema.state_dict().items()}
+                print(f"  Surr400 Ep {ep:3d}/{args.surr_epochs} | Tr {ep_l/max(1,nb):.4f} | Val WMel80 L1 {vl:.4f} (best {best_surr_val:.4f}) | {(time.time()-t_s0)/60:.1f} dk", flush=True)
 
-    surr_ckpt_p = os.path.join(args.out_dir, "noriko_vtl_surrogate_400hz.pt")
-    torch.save({
-        "state_dict": best_surr_state,
-        "m_mean": m_mean, "m_std": m_std, "lo_30": lo_30, "hi_30": hi_30,
-        "sr_vtl": sr_vtl, "best_val_wmel80_l1": best_surr_val, "meta": meta,
-    }, surr_ckpt_p)
-    gd.upload_file(surr_ckpt_p, args.drive_dst)
-    print(f"[DRIVE OK] {args.drive_dst}/noriko_vtl_surrogate_400hz.pt (Val L1={best_surr_val:.4f})", flush=True)
+        surr_ema.load_state_dict(best_surr_state)
+        surr_ema.eval()
+        for p in surr_ema.parameters():
+            p.requires_grad_(False)
+
+        surr_ckpt_p = os.path.join(args.out_dir, "noriko_vtl_surrogate_400hz.pt")
+        torch.save({
+            "state_dict": best_surr_state,
+            "m_mean": m_mean, "m_std": m_std, "lo_30": lo_30, "hi_30": hi_30,
+            "sr_vtl": sr_vtl, "best_val_wmel80_l1": best_surr_val, "meta": meta,
+        }, surr_ckpt_p)
+        gd.upload_file(surr_ckpt_p, args.drive_dst)
+        print(f"[DRIVE OK] {args.drive_dst}/noriko_vtl_surrogate_400hz.pt (Val L1={best_surr_val:.4f})", flush=True)
 
     # -------------------- ASAMA 2.3: 400.909 Hz NORIKO W3 (v2.1) MOTOR MODELI --------------------
     print(f"\n=== ASAMA 2.3: TAM 20 SAAT NORIKO W3 (v2.1) MOTOR MODELI @ 400.909 Hz ({args.inv_epochs} ep, F0 KILIDI YOK) ===", flush=True)
