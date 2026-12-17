@@ -1,0 +1,44 @@
+name: Faz 2 Adim 2.1 (Tur 2) - Noriko 20h W3 Motor + r2_classic Anatomi VTL Sentez (15 Paralel Shard, 0 CU)
+
+on:
+  workflow_dispatch:
+    inputs:
+      force:
+        description: 'Mevcut shardlari bastan uret (true/false)'
+        required: false
+        default: 'false'
+
+jobs:
+  synth-r2-shards:
+    runs-on: ubuntu-latest
+    timeout-minutes: 340
+    strategy:
+      fail-fast: false
+      max-parallel: 15
+      matrix:
+        shard_id: ["val", "000", "001", "002", "003", "004", "005", "006", "007", "008", "009", "010", "011", "012", "013"]
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+
+      - name: Bagimliliklari kur (CPU Torch + VTL + Librosa)
+        run: |
+          pip install -q --index-url https://download.pytorch.org/whl/cpu torch
+          pip install -q vocaltractlab-cython soundfile librosa scipy google-auth google-api-python-client
+
+      - name: Shard ${{ matrix.shard_id }} sentezle (400.909 Hz, noriko_w02_r2_classic_opt.speaker)
+        env:
+          GDRIVE_CLIENT_ID: ${{ secrets.GDRIVE_CLIENT_ID }}
+          GDRIVE_CLIENT_SECRET: ${{ secrets.GDRIVE_CLIENT_SECRET }}
+          GDRIVE_REFRESH_TOKEN: ${{ secrets.GDRIVE_REFRESH_TOKEN }}
+          FORCE_FLAG: ${{ github.event.inputs.force == 'true' && '--force' || '' }}
+        run: |
+          python3 -u scripts/step2_1_noriko_r2_vtl_shard.py \
+            --shard-id "${{ matrix.shard_id }}" \
+            --speaker results/noriko_w02_r2_classic_opt.speaker \
+            --workers 4 \
+            ${FORCE_FLAG}
