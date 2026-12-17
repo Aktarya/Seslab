@@ -1,0 +1,288 @@
+name: Faz 2 Adim 2.2+2.3 - Noriko 20h Surrogate + W3 Motor Modeli (400.909 Hz, A100->L4)
+
+permissions:
+  contents: write
+
+on:
+  workflow_dispatch:
+    inputs:
+      surr_epochs:
+        description: 'Asama 2.2 Surrogate VTL epoch sayisi'
+        required: false
+        default: '65'
+      inv_epochs:
+        description: 'Asama 2.3 W3 (v2.1) Motor Modeli epoch sayisi'
+        required: false
+        default: '65'
+      surr_batch:
+        description: 'Surrogate batch size'
+        required: false
+        default: '64'
+      inv_batch:
+        description: 'W3 Motor batch size'
+        required: false
+        default: '48'
+
+jobs:
+  train-noriko-step2-w3-400hz:
+    runs-on: ubuntu-latest
+    timeout-minutes: 240
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+
+      - name: Colab CLI (A100->L4) uzerinde Noriko Adim 2.2 + 2.3 (400.909 Hz) Egitimi
+        env:
+          COLAB_REFRESH_TOKEN: ${{ secrets.COLAB_REFRESH_TOKEN }}
+          GITHUB_REPOSITORY: ${{ github.repository }}
+          GDRIVE_CLIENT_ID: ${{ secrets.GDRIVE_CLIENT_ID }}
+          GDRIVE_CLIENT_SECRET: ${{ secrets.GDRIVE_CLIENT_SECRET }}
+          GDRIVE_REFRESH_TOKEN: ${{ secrets.GDRIVE_REFRESH_TOKEN }}
+          SURR_EPOCHS: ${{ github.event.inputs.surr_epochs || '65' }}
+          INV_EPOCHS: ${{ github.event.inputs.inv_epochs || '65' }}
+          SURR_BATCH: ${{ github.event.inputs.surr_batch || '64' }}
+          INV_BATCH: ${{ github.event.inputs.inv_batch || '48' }}
+        run: |
+          pip install -q google-colab-cli
+          mkdir -p out_bundle results /tmp/s2_in
+
+          python3 - << 'PYEOF'
+          import json, os
+          creds = {
+              "GDRIVE_CLIENT_ID": os.environ["GDRIVE_CLIENT_ID"],
+              "GDRIVE_CLIENT_SECRET": os.environ["GDRIVE_CLIENT_SECRET"],
+              "GDRIVE_REFRESH_TOKEN": os.environ["GDRIVE_REFRESH_TOKEN"],
+          }
+          with open("/tmp/s2_in/gd_creds.json", "w") as f:
+              json.dump(creds, f)
+          os.chmod("/tmp/s2_in/gd_creds.json", 0o600)
+          PYEOF
+
+          python3 - << 'EOF'
+          import json, os
+          tok = os.environ["COLAB_REFRESH_TOKEN"].strip()
+          adc = {
+              "type": "authorized_user",
+              "client_id": "764086051850-6qr4p6gpi6hn506pt8ejuq83di341hur.apps.googleusercontent.com",
+              "client_secret": "d-FL95Q19q7MQmFpd7hHD0Ty",
+              "refresh_token": tok,
+          }
+          with open("/tmp/colab_adc.json", "w") as f:
+              json.dump(adc, f)
+          os.chmod("/tmp/colab_adc.json", 0o600)
+          EOF
+
+          export GOOGLE_APPLICATION_CREDENTIALS=/tmp/colab_adc.json
+          SESSION="seslab-step2-noriko-w3"
+
+          cleanup() {
+            echo "=== COLAB VM KAPATILIYOR ==="
+            colab --auth=adc stop -s "$SESSION" || true
+            echo "=== BITIS KREDI DURUMU ==="
+            colab --auth=adc usage || true
+          }
+          trap cleanup EXIT
+
+          echo "=== BASLANGIC KREDI DURUMU ==="
+          colab --auth=adc usage || true
+
+          ALLOCATED_GPU=""
+          for ROUND in 1 2 3; do
+            if [ -n "$ALLOCATED_GPU" ]; then break; fi
+            echo "=== GPU AYIRMA TURU $ROUND/3 (Oncelik: A100 -> L4) ==="
+            for G in A100 L4; do
+              if [ -n "$ALLOCATED_GPU" ]; then break; fi
+              echo "=== GPU DENENIYOR: $G ==="
+              if colab --auth=adc new -s "$SESSION" --gpu "$G"; then
+                ALLOCATED_GPU="$G"
+                echo "=== SECILEN GPU: $ALLOCATED_GPU ==="
+              else
+                echo "UYARI: $G su an dolu, siradaki GPU deneniyor..."
+                colab --auth=adc stop -s "$SESSION" >/dev/null 2>&1 || true
+              fi
+            done
+            if [ -z "$ALLOCATED_GPU" ] && [ "$ROUND" -lt 3 ]; then
+              sleep 45
+            fi
+          done
+          if [ -z "$ALLOCATED_GPU" ]; then
+            echo "HATA: Colab A100 ve L4 3 turda da alinamadi!"
+            exit 1
+          fi
+
+          sleep 5
+          UP_OK=0
+          for ATT in 1 2 3; do
+            if colab --auth=adc upload -s "$SESSION" /tmp/s2_in/gd_creds.json /content/gd_creds.json; then
+              UP_OK=1
+              break
+            fi
+            sleep 5
+          done
+          if [ "$UP_OK" -ne 1 ]; then
+            echo "HATA: gd_creds.json yuklenemedi!"
+            exit 1
+          fi
+
+          cat << PYEOF > /tmp/launch_s2.py
+          import os, subprocess, textwrap
+
+          runner = r'''#!/usr/bin/env python3
+          import json, os, subprocess, sys, time, traceback
+
+          t0 = time.time()
+          def run(cmd):
+              print(">>>", cmd, flush=True)
+              p = subprocess.Popen(cmd, shell=True, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, bufsize=1)
+              for line in p.stdout:
+                  sys.stdout.write(line)
+                  sys.stdout.flush()
+              rc = p.wait()
+              if rc != 0:
+                  raise RuntimeError(f"Hata ({rc}): {cmd}")
+
+          try:
+              os.chdir("/content")
+              with open("/content/gd_creds.json") as cf:
+                  for k, v in json.load(cf).items():
+                      os.environ[k] = v
+
+              run("rm -rf /content/Seslab /content/work_step2_w3 /content/out_step2_w3 /content/step2_noriko_media.tar.gz")
+              run("git clone --depth 1 https://github.com/__REPO__.git /content/Seslab")
+              run("pip install -q vocaltractlab-cython transformers soundfile librosa scipy matplotlib google-auth google-api-python-client")
+
+              run(
+                  "python3 -u /content/Seslab/scripts/train_noriko_step2_w3_400hz.py "
+                  "--surr-epochs __SURR_EPOCHS__ "
+                  "--inv-epochs __INV_EPOCHS__ "
+                  "--surr-batch __SURR_BATCH__ "
+                  "--inv-batch __INV_BATCH__ "
+                  "--work-dir /content/work_step2_w3 "
+                  "--out-dir /content/out_step2_w3"
+              )
+
+              run("tar --exclude='*.pt' -czf /content/step2_noriko_media.tar.gz -C /content/out_step2_w3 .")
+              if os.path.isfile("/content/gd_creds.json"):
+                  os.remove("/content/gd_creds.json")
+              print(f"COLAB_TOPLAM_SURE_SN: {time.time() - t0:.1f}", flush=True)
+              with open("/content/DONE_OK", "w") as df:
+                  df.write("OK\n")
+          except Exception as e:
+              traceback.print_exc()
+              with open("/content/DONE_ERR", "w") as df:
+                  df.write(str(e) + "\n")
+              sys.exit(1)
+          '''
+
+          runner = (
+              runner.replace("__REPO__", "${GITHUB_REPOSITORY}")
+                    .replace("__SURR_EPOCHS__", "${SURR_EPOCHS}")
+                    .replace("__INV_EPOCHS__", "${INV_EPOCHS}")
+                    .replace("__SURR_BATCH__", "${SURR_BATCH}")
+                    .replace("__INV_BATCH__", "${INV_BATCH}")
+          )
+          with open("/content/bg_runner.py", "w") as f:
+              f.write(textwrap.dedent(runner).lstrip("\n"))
+          for p in ("/content/DONE_OK", "/content/DONE_ERR", "/content/job.log"):
+              if os.path.exists(p):
+                  os.remove(p)
+          proc = subprocess.Popen(
+              ["nohup", "python3", "-u", "/content/bg_runner.py"],
+              stdout=open("/content/job.log", "w"),
+              stderr=subprocess.STDOUT,
+              start_new_session=True,
+          )
+          with open("/content/job.pid", "w") as pf:
+              pf.write(str(proc.pid))
+          print(f"BG_LAUNCHED PID={proc.pid}", flush=True)
+          PYEOF
+
+          sleep 5
+          LAUNCH_OK=0
+          for ATT in 1 2 3; do
+            echo "=== BG baslatma deneme $ATT/3 ==="
+            if timeout -k 10 90 colab --auth=adc exec -s "$SESSION" --timeout 60 -f /tmp/launch_s2.py | tee /tmp/launch_out.txt && grep -q "BG_LAUNCHED PID=" /tmp/launch_out.txt; then
+              LAUNCH_OK=1
+              break
+            fi
+            sleep 5
+          done
+          if [ "$LAUNCH_OK" -ne 1 ]; then
+            echo "HATA: Arka plan isi 3 denemede baslatilamadi!"
+            exit 1
+          fi
+
+          SESSION_ENV="$SESSION" python3 - << 'WATCHEOF'
+          import os, subprocess, sys, time
+          sess = os.environ["SESSION_ENV"]
+
+          seen_bytes = 0
+          consec_err = 0
+          while True:
+              time.sleep(45)
+              poll_code = (
+                  f"import os; "
+                  f"p='/content/job.log'; sz=os.path.getsize(p) if os.path.exists(p) else 0; "
+                  f"data=open(p,'rb').read()[{seen_bytes}:] if sz>{seen_bytes} else b''; "
+                  f"st='OK' if os.path.exists('/content/DONE_OK') else ('ERR' if os.path.exists('/content/DONE_ERR') else 'RUN'); "
+                  f"pid=int(open('/content/job.pid').read().strip()) if os.path.exists('/content/job.pid') else -1; "
+                  f"alive=os.path.exists(f'/proc/{{pid}}') if pid>0 else False; "
+                  f"print(f'__META__ {{sz}} {{st}} {{alive}}', flush=True); "
+                  f"print(data.decode('utf-8','replace'), end='', flush=True)"
+              )
+              with open("/tmp/poll_s2.py", "w") as _pf:
+                  _pf.write(poll_code + "\n")
+              try:
+                  r = subprocess.run(
+                      ["timeout", "-k", "10", "120", "colab", "--auth=adc", "exec", "-s", sess, "--timeout", "90", "-f", "/tmp/poll_s2.py"],
+                      capture_output=True, text=True, timeout=135
+                  )
+              except subprocess.TimeoutExpired:
+                  class _FakeR:
+                      returncode = 124
+                      stdout = ""
+                      stderr = "poll timeout"
+                  r = _FakeR()
+              if r.returncode != 0:
+                  consec_err += 1
+                  print(f"[POLL UYARI {consec_err}/5] gecici baglanti hatasi...", flush=True)
+                  if consec_err >= 5:
+                      raise SystemExit(1)
+                  continue
+              consec_err = 0
+              st, alive = "RUN", "True"
+              for line in r.stdout.splitlines():
+                  if line.startswith("__META__ "):
+                      parts = line.split()
+                      seen_bytes = int(parts[1])
+                      st = parts[2]
+                      alive = parts[3]
+                  else:
+                      print(line, flush=True)
+              if st == "OK":
+                  print("=== ADIM 2.2 + 2.3 NORIKO W3 (400.909 Hz) BASARIYLA TAMAMLANDI ===", flush=True)
+                  raise SystemExit(0)
+              if st == "ERR" or alive == "False":
+                  print(f"=== ADIM 2.2 + 2.3 SONLANDI (st={st}, alive={alive}) ===", flush=True)
+                  raise SystemExit(1)
+          WATCHEOF
+
+          colab --auth=adc download -s "$SESSION" /content/step2_noriko_media.tar.gz ./out_bundle/step2_noriko_media.tar.gz
+          tar -xzf ./out_bundle/step2_noriko_media.tar.gz -C ./out_bundle/
+          ls -la ./out_bundle/
+          cp -f out_bundle/noriko_step2_*.wav out_bundle/step2_noriko_w3_400hz_grafik.png out_bundle/step2_noriko_w3_400hz_summary.json results/ 2>/dev/null || true
+
+      - name: Ses, grafik ve ozet paketini Artifact olarak yukle
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: step2-noriko-w3-400hz-results
+          path: |
+            results/noriko_step2_ref_val.wav
+            results/noriko_step2_vtl_init.wav
+            results/noriko_step2_vtl_w3_400hz.wav
+            results/step2_noriko_w3_400hz_grafik.png
+            results/step2_noriko_w3_400hz_summary.json
+          if-no-files-found: ignore
