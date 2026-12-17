@@ -37,14 +37,188 @@ SCRIPT_DIR = os.path.dirname(os.path.abspath(__file__))
 if SCRIPT_DIR not in sys.path:
     sys.path.insert(0, SCRIPT_DIR)
 
-from step1_noriko_anatomy_opt import (
-    SR,
-    VTL_HEADER,
-    build_speaker_xml,
-    clip_acoustic_loss,
-    download_calibration_clips,
-    load_wav_24k,
+SR = 24000
+VTL_HEADER = (
+    '# Motor series for VocalTractLab\n'
+    '# Glottis + Vocal tract parameters\n'
+    '# Step: 110 samples (~2.5 ms at 44100 Hz)\n'
+    '# Line 1: 11 glottis\n'
+    '# Line 2: 19 tract\n'
+    '#\n'
 )
+
+def _scale_attr(elem, key: str, factor: float):
+    if elem is not None and key in elem.attrib:
+        elem.attrib[key] = f"{float(elem.attrib[key]) * factor:.4f}"
+
+
+def _scale_points_str(points_str: str, factor: float) -> str:
+    vals = [float(tok) * factor for tok in points_str.strip().split()]
+    return " ".join(f"{v:.4g}" for v in vals) + " "
+
+
+def build_speaker_xml(base_spk_xml: str, out_xml_path: str, p: dict):
+    root = ET.fromstring(base_spk_xml)
+    # 1-4: Geometric glottis static params
+    for gm in root.findall(".//glottis_model"):
+        if gm.attrib.get("type") == "Geometric glottis":
+            gm.attrib["selected"] = "1"
+            for pm in gm.findall("./static_params/param"):
+                nm = pm.attrib.get("name")
+                if nm in p:
+                    pm.attrib["neutral"] = f"{p[nm]:.6f}"
+        else:
+            gm.attrib["selected"] = "0"
+
+    anat = root.find(".//anatomy")
+    if anat is not None:
+        # 5-8: Palate (+ teeth_h)
+        for tag in anat.findall("./palate/*"):
+            _scale_attr(tag, "x", p["palate_x"])
+            _scale_attr(tag, "z", p["palate_z"])
+            _scale_attr(tag, "palate_height", p["palate_h"])
+            _scale_attr(tag, "palate_angle_deg", p["palate_angle"])
+            _scale_attr(tag, "teeth_height", p["teeth_h"])
+
+        # 9-11: Jaw (+ teeth_h)
+        jaw = anat.find("./jaw")
+        if jaw is not None:
+            _scale_attr(jaw, "fulcrum_x", p["jaw_x"])
+            _scale_attr(jaw, "rest_pos_y", p["jaw_h"])
+            for tag in jaw:
+                _scale_attr(tag, "x", p["jaw_x"])
+                _scale_attr(tag, "jaw_height", p["jaw_h"])
+                _scale_attr(tag, "teeth_height", p["teeth_h"])
+
+        # 12-13: Pharynx & Subglottal cavity
+        ph = anat.find("./pharynx")
+        if ph is not None:
+            _scale_attr(ph, "upper_depth", p["pharynx_depth"])
+            _scale_attr(ph, "lower_depth", p["pharynx_depth"])
+            _scale_attr(ph, "back_side_width", p["pharynx_depth"])
+            _scale_attr(ph, "top_rib_y", p["pharynx_y"])
+            _scale_attr(ph, "fulcrum_y", p["pharynx_y"])
+        subg = anat.find("./subglottal_cavity")
+        if subg is not None:
+            _scale_attr(subg, "length", p["pharynx_y"])
+
+        # 14-15: Larynx & Epiglottis
+        lx = anat.find("./larynx")
+        if lx is not None:
+            _scale_attr(lx, "upper_depth", p["larynx_scale"])
+            _scale_attr(lx, "lower_depth", p["larynx_scale"])
+            for sub_nm in ("narrow", "wide"):
+                sub = lx.find(f"./{sub_nm}")
+                if sub is not None and "points" in sub.attrib:
+                    sub.attrib["points"] = _scale_points_str(sub.attrib["points"], p["larynx_scale"])
+            _scale_attr(lx, "epiglottis_width", p["epiglottis_scale"])
+            _scale_attr(lx, "epiglottis_height", p["epiglottis_scale"])
+            _scale_attr(lx, "epiglottis_depth", p["epiglottis_scale"])
+
+        # 16: Tongue, Velum uvula & Lips
+        tg = anat.find("./tongue")
+        if tg is not None:
+            _scale_attr(tg.find("./tip"), "radius", p["tongue_scale"])
+            body = tg.find("./body")
+            _scale_attr(body, "radius_x", p["tongue_scale"])
+            _scale_attr(body, "radius_y", p["tongue_scale"])
+        vel = anat.find("./velum")
+        if vel is not None:
+            _scale_attr(vel, "uvula_width", p["tongue_scale"])
+            _scale_attr(vel, "uvula_height", p["tongue_scale"])
+            _scale_attr(vel, "uvula_depth", p["tongue_scale"])
+        lips = anat.find("./lips")
+        if lips is not None:
+            _scale_attr(lips, "width", p["tongue_scale"])
+
+        # 17: Nasal cavity & Piriform fossa
+        nas = anat.find("./nasal_cavity")
+        if nas is not None:
+            _scale_attr(nas, "length", p["cavity_scale"])
+        pir = anat.find("./piriform_fossa")
+        if pir is not None:
+            _scale_attr(pir, "length", p["cavity_scale"])
+            _scale_attr(pir, "volume", p["cavity_scale"])
+
+    ET.ElementTree(root).write(out_xml_path, encoding="utf-8", xml_declaration=True)
+
+
+def load_wav_24k(path: str) -> np.ndarray:
+    with wave.open(path, "rb") as wf:
+        sr_w = wf.getframerate()
+        raw = wf.readframes(wf.getnframes())
+    y = np.frombuffer(raw, dtype=np.int16).astype(np.float32) / 32768.0
+    if sr_w == 44100:
+        y = resample_poly(y, 80, 147).astype(np.float32)
+    return y
+
+
+
+def clip_acoustic_loss(clip_info: dict, syn_y: np.ndarray) -> float:
+    L = min(len(clip_info["ref_y"]), len(syn_y))
+    if L < 2048:
+        return 999.0
+    sy = syn_y[:L]
+    mx = float(np.max(np.abs(sy)))
+    if mx < 1e-5 or not np.isfinite(mx):
+        return 999.0
+    sy = sy / mx * 0.92
+    sm = librosa.power_to_db(librosa.feature.melspectrogram(y=sy, sr=SR, n_fft=1024, hop_length=256, n_mels=100, fmin=0, fmax=12000))
+    rm = clip_info["ref_mel"]
+    T = min(rm.shape[1], sm.shape[1])
+    rm_t, sm_t = rm[:, :T], sm[:, :T]
+    # 1) Standart Mel100 (siddet + spektral egim korunur)
+    mel_l1 = float(np.mean(np.abs(rm_t - sm_t)))
+    # 2) Ortalama merkezlenmis spektral sekil (saf formant / tini uyumu)
+    rm_shape = rm_t - np.mean(rm_t, axis=0, keepdims=True)
+    sm_shape = sm_t - np.mean(sm_t, axis=0, keepdims=True)
+    shape_l1 = float(np.mean(np.abs(rm_shape - sm_shape)))
+    # 3) MFCC 1..13 (ses yolu zarf sekli)
+    s_mfcc = librosa.feature.mfcc(S=sm_t, n_mfcc=14)[1:]
+    mfcc_l1 = float(np.mean(np.abs(clip_info["ref_mfcc"][:, :T] - s_mfcc)))
+    # 4) Yuksek frekans formant / parlaklik uyumu (ust 40 mel bandi)
+    hi_l1 = float(np.mean(np.abs(rm_t[60:, :] - sm_t[60:, :])))
+    return 0.35 * mel_l1 + 0.25 * shape_l1 + 0.25 * mfcc_l1 + 0.15 * hi_l1
+
+
+def download_calibration_clips(gd, drive_folder: str, work_dir: str, n_train: int = 16, n_val: int = 4):
+    wav_dir = os.path.join(work_dir, "clips")
+    os.makedirs(wav_dir, exist_ok=True)
+    val_tar = os.path.join(work_dir, "noriko_24k_val.tar")
+    gd.download_file(drive_folder, "noriko_24k_val.tar", val_tar)
+    val_wavs = []
+    with tarfile.open(val_tar, "r") as tf:
+        members = [m for m in tf.getmembers() if m.name.endswith(".wav")]
+        step = max(1, len(members) // n_val)
+        for m in members[::step][:n_val]:
+            out_p = os.path.join(wav_dir, f"val_{os.path.basename(m.name)}")
+            with tf.extractfile(m) as src_f, open(out_p, "wb") as dst_f:
+                shutil.copyfileobj(src_f, dst_f)
+            val_wavs.append(out_p)
+    os.remove(val_tar)
+
+    train_wavs = []
+    shard_ids = [0, 4, 8, 12]
+    per_shard = max(1, n_train // len(shard_ids))
+    for sid in shard_ids:
+        sname = f"noriko_24k_shard_{sid:03d}.tar"
+        sp = os.path.join(work_dir, sname)
+        gd.download_file(drive_folder, sname, sp)
+        with tarfile.open(sp, "r") as tf:
+            members = [m for m in tf.getmembers() if m.name.endswith(".wav")]
+            idxs = np.linspace(0, len(members) - 1, per_shard, dtype=int)
+            for idx in idxs:
+                m = members[idx]
+                out_p = os.path.join(wav_dir, f"trn_s{sid:02d}_{os.path.basename(m.name)}")
+                with tf.extractfile(m) as src_f, open(out_p, "wb") as dst_f:
+                    shutil.copyfileobj(src_f, dst_f)
+                train_wavs.append(out_p)
+        os.remove(sp)
+    print(f"Klipler hazir: {len(train_wavs)} kalibrasyon + {len(val_wavs)} gorulmemis validasyon", flush=True)
+    return train_wavs[:n_train], val_wavs[:n_val]
+
+
+
 from train_noriko_step2_w3_400hz import (
     NorikoTensorTract400Hz,
     compute_400hz_audio_feats,
