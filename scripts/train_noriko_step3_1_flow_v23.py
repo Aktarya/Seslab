@@ -4,13 +4,14 @@ Seslab Faz 2 - Adim 3.1: 20 Saatlik Noriko FlowMelNet (v2.3 math_only + 2-20 Hz 
 - Veri Seti: Drive Projeler/Seslab/datasets/dataset-20h-noriko-vtl-r2-400hz/
              (6.533 egitim + 20 val klip, Tur-1 W3 motorlari + noriko_w02_r2_classic_opt.speaker @ 400.909 Hz)
 - Mimari: FlowMelNet (100-band BigVGAN Mel + 30 motor + 3 VTL prosody = 133 kosul kanali, dim=512, 12 katman)
-- Kayip (Kilitli Faz 1 Kazanan Recete):
+- Kayip (Saf, degistirilmemis Faz 1 Kazanan Recete):
     CFM (MSE + 0.25*L1) + Mel-Freq-Gradient (0.06, no_time_grad) + 2-20 Hz DualScaleModulation (0.08)
+- Resume Destegi: --resume-drive-file ile Ep 150 -> 500 devam eder, yeni --out-ckpt-name ile eski checkpoint'i ezmez.
 - Zorunlu Cift Dogrulama:
     1) Gorulmemis Noriko Japonca val klibi (noriko_val_00001) -> Japonca whisper-medium CER + Mel100 + Buzz93
-    2) Diller-arasi Sifir-Atis Turkce testi (clip_c4_1064.npz +1 oktav F0 -> Noriko kadin VTL -> Flow -> BigVGAN)
-       -> Turkce whisper-medium CER/WER + Buzz93
-- Kayit: Drive Projeler/Seslab/models/step3-noriko-20h-flow-bigvgan/noriko_flow_v23_math_only.pt
+    2) Diller-arasi Sifir-Atis Turkce (clip_c4_1064.npz):
+       - Test A (Uctan-uca Noriko W3): Turkce ses -> Japonca egitimli Noriko W3 -> Noriko VTL -> Flow -> BigVGAN
+       - Test B (Motor transfer + z-clamp): clip_c4_1064 motorlari (+1 oktav F0, cikarimda [-3, +3] z-clamp) -> VTL -> Flow
 """
 
 import os
@@ -20,7 +21,6 @@ import math
 import time
 import json
 import wave
-import glob
 import random
 import shutil
 import tarfile
@@ -47,9 +47,13 @@ if SCRIPT_DIR not in sys.path:
 from train_flow_bigvgan import (
     SR, HOP_LENGTH, N_MELS, SIGMA_MIN,
     write_wav_24k, load_bigvgan_v2, FlowMelNet,
-    sample_ode_midpoint, mr_stft_loss, update_ema,
+    sample_ode_midpoint, update_ema,
 )
 from train_flow_bigvgan_v23_ablation import DualScaleModulationLoss
+from train_noriko_step2_w3_400hz import (
+    NorikoTensorTract400Hz,
+    compute_400hz_audio_feats,
+)
 
 SR_VTL_DEFAULT = 44100.0 / 110.0  # 400.90909090909093 Hz
 VTL_HEADER = (
@@ -194,7 +198,6 @@ def download_tr_clip(repo: str, tag: str, clip_name: str, dst_dir: str) -> str:
         timeout=60,
     ).read().decode())
     assets = sorted([x for x in rel.get("assets", []) if x["name"].endswith(".tar.gz")], key=lambda x: x["name"])
-    # clip_c4_1064 genelde son shard'larda veya val paketinde yer alir; ters sirada arayalim
     for a in reversed(assets):
         tar_p = os.path.join(dst_dir, a["name"])
         if not os.path.isfile(tar_p):
@@ -250,23 +253,26 @@ def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("--drive-src", default="Projeler/Seslab/datasets/dataset-20h-noriko-vtl-r2-400hz")
     parser.add_argument("--drive-dst", default="Projeler/Seslab/models/step3-noriko-20h-flow-bigvgan")
+    parser.add_argument("--drive-w3", default="Projeler/Seslab/models/step2-noriko-w3-400hz")
+    parser.add_argument("--resume-drive-file", default="", help="Drive --drive-dst icinde devam edilecek .pt dosya adi")
+    parser.add_argument("--out-ckpt-name", default="noriko_flow_v23_ep500.pt")
     parser.add_argument("--speaker", default="/content/Seslab/results/noriko_w02_r2_classic_opt.speaker")
     parser.add_argument("--bigvgan-dir", default="/content/BigVGAN")
     parser.add_argument("--repo", default="Aktarya/Seslab")
     parser.add_argument("--tr-dataset-tag", default="dataset-5h-v21")
     parser.add_argument("--tr-val-clip", default="clip_c4_1064.npz")
-    parser.add_argument("--epochs", type=int, default=150)
+    parser.add_argument("--epochs", type=int, default=500)
     parser.add_argument("--batch-size", type=int, default=32)
     parser.add_argument("--seg-frames", type=int, default=256)
-    parser.add_argument("--lr", type=float, default=3e-4)
+    parser.add_argument("--lr", type=float, default=2.2e-4)
     parser.add_argument("--p-uncond", type=float, default=0.10)
     parser.add_argument("--w-grad", type=float, default=0.06)
     parser.add_argument("--w-mod", type=float, default=0.08)
     parser.add_argument("--mod-max-hz", type=float, default=20.0)
     parser.add_argument("--aux-start-ep", type=int, default=12)
     parser.add_argument("--aux-ramp-ep", type=int, default=18)
-    parser.add_argument("--max-minutes", type=float, default=110.0)
-    parser.add_argument("--backup-every-ep", type=int, default=40)
+    parser.add_argument("--max-minutes", type=float, default=115.0)
+    parser.add_argument("--backup-every-ep", type=int, default=70)
     parser.add_argument("--work-dir", default="/content/work_step3_noriko")
     parser.add_argument("--out-dir", default="/content/out_step3_noriko")
     args = parser.parse_args()
@@ -284,10 +290,10 @@ def main():
     from gdrive_sync import GDriveClient
     gd = GDriveClient()
 
-    # 1) BigVGAN v2 yukle (Mel100 cikarimi + dogrulama sentezi icin)
+    # 1) BigVGAN v2 yukle
     bigvgan_model, h_bv, get_mel_spectrogram = load_bigvgan_v2(args.bigvgan_dir, device)
 
-    # 2) Drive'dan 14 egitim shard + val indir ve Mel100 + Motor30(93.75Hz) + VTL-Prosody3 hazirla
+    # 2) Drive'dan 14 egitim shard + val indir
     tar_dir = os.path.join(args.work_dir, "tars")
     os.makedirs(tar_dir, exist_ok=True)
     val_tar = os.path.join(tar_dir, "noriko_init_vtl_val.tar")
@@ -312,11 +318,11 @@ def main():
         with tarfile.open(tar_path, "r") as tf:
             members = sorted([m for m in tf.getmembers() if m.name.endswith(".npz")], key=lambda x: x.name)
             with torch.no_grad():
-                for idx, m in enumerate(members):
+                for m in members:
                     d = np.load(io.BytesIO(tf.extractfile(m).read()))
                     r = d["real_wav"].astype(np.float32) / 32768.0
                     v = d["vtl_wav"].astype(np.float32) / 32768.0
-                    m30_400 = d["motor30"].astype(np.float32)  # [T_400, 30]
+                    m30_400 = d["motor30"].astype(np.float32)
                     L = min(len(r), len(v))
                     if L < 4800:
                         continue
@@ -329,12 +335,10 @@ def main():
                         continue
                     rm, vm = rm[:, :n_fr], vm[:, :n_fr]
 
-                    # 400.909 Hz motor30 -> 93.75 Hz Mel kare sayisina tam lineer hizalama
                     m30_t = F.interpolate(
                         torch.from_numpy(m30_400.T).unsqueeze(0), size=n_fr, mode="linear", align_corners=False
-                    ).squeeze(0).numpy()  # [30, n_fr]
+                    ).squeeze(0).numpy()
 
-                    # VTL sesinden prosodi (egitim-cikarim %100 simetrik, sifir gercek-ses sizintisi!)
                     pros = extract_f0_voicing_energy_female(v, n_fr)
                     c33 = np.concatenate([m30_t, pros[:, [1, 2, 3]].T], axis=0).astype(np.float32)
 
@@ -364,7 +368,7 @@ def main():
         sn = f"noriko_init_vtl_shard_{si:03d}.tar"
         sp = os.path.join(tar_dir, sn)
         gd.download_file(args.drive_src, sn, sp)
-        n_s = process_tar(sp, is_val=False)
+        process_tar(sp, is_val=False)
         os.remove(sp)
         if (si + 1) % 3 == 0 or si == 13:
             print(f"  Shard {si+1:2d}/14 islendi | toplam egitim={len(train_items)} klip | {(time.time()-t_prep)/60:.1f} dk", flush=True)
@@ -381,46 +385,65 @@ def main():
     c33_std = np.maximum(np.sqrt(np.maximum(sum_c2 / total_fr - c33_mean ** 2, 1e-6)), 1e-2).astype(np.float32)
     print(f"Veri on-hazirlik tamam: {len(train_items)} egitim + {len(val_items)} val ({(time.time()-t_prep)/60:.1f} dk)", flush=True)
 
-    # 3) FlowMelNet Egitimi (v2.3 math_only + 2-20 Hz + no_time_grad)
+    # 3) FlowMelNet (Resume veya Sifirdan)
     mod_loss_fn = DualScaleModulationLoss(max_mod_hz=args.mod_max_hz).to(device)
+    net_raw = FlowMelNet(mel_dim=N_MELS, cond_dim=N_MELS + 33, dim=512, n_layers=12).to(device)
+    net_ema = FlowMelNet(mel_dim=N_MELS, cond_dim=N_MELS + 33, dim=512, n_layers=12).to(device).eval()
+
+    start_ep = 0
+    best_val_mel = 999.0
+    best_state = None
+    if args.resume_drive_file:
+        res_p = os.path.join(args.work_dir, args.resume_drive_file)
+        gd.download_file(args.drive_dst, args.resume_drive_file, res_p)
+        ck = torch.load(res_p, map_location=device, weights_only=False)
+        net_raw.load_state_dict(ck["model"])
+        net_ema.load_state_dict(ck["model"])
+        real_mean = np.asarray(ck["real_mean"], dtype=np.float32)
+        real_std = np.asarray(ck["real_std"], dtype=np.float32)
+        vtl_mean = np.asarray(ck["vtl_mean"], dtype=np.float32)
+        vtl_std = np.asarray(ck["vtl_std"], dtype=np.float32)
+        c33_mean = np.asarray(ck["c33_mean"], dtype=np.float32)
+        c33_std = np.asarray(ck["c33_std"], dtype=np.float32)
+        start_ep = int(ck.get("epochs_completed", 0))
+        best_val_mel = float(ck.get("best_val_mel100_l1", 999.0))
+        best_state = {k: v.detach().cpu() for k, v in net_ema.state_dict().items()}
+        print(f"[RESUME OK] {args.resume_drive_file} yuklendi | Ep {start_ep} -> {args.epochs} (mevcut best Val4 Mel100={best_val_mel:.4f})", flush=True)
+    else:
+        net_ema.load_state_dict(net_raw.state_dict())
+
     t_real_mean = torch.from_numpy(real_mean).unsqueeze(0).to(device)
     t_real_std = torch.from_numpy(real_std).unsqueeze(0).to(device)
 
     ds = NorikoFlowDataset(train_items, real_mean, real_std, vtl_mean, vtl_std, c33_mean, c33_std, seg_frames=args.seg_frames)
     loader = DataLoader(ds, batch_size=args.batch_size, shuffle=True, drop_last=True, num_workers=4, pin_memory=True)
 
-    net_raw = FlowMelNet(mel_dim=N_MELS, cond_dim=N_MELS + 33, dim=512, n_layers=12).to(device)
-    net_ema = FlowMelNet(mel_dim=N_MELS, cond_dim=N_MELS + 33, dim=512, n_layers=12).to(device).eval()
-    net_ema.load_state_dict(net_raw.state_dict())
-
     opt = torch.optim.AdamW(net_raw.parameters(), lr=args.lr, betas=(0.9, 0.99), weight_decay=1e-4)
-    warmup_ep = 8
+    rem_epochs = max(1, args.epochs - start_ep)
+    warmup_ep = 5 if start_ep > 0 else 8
 
-    def lr_lambda(ep_idx):
-        if ep_idx < warmup_ep:
-            return float(ep_idx + 1) / float(max(1, warmup_ep))
-        prog = float(ep_idx - warmup_ep) / float(max(1, args.epochs - warmup_ep))
-        return 0.08 + 0.92 * 0.5 * (1.0 + math.cos(math.pi * min(1.0, prog)))
+    def lr_lambda(step_ep):
+        if step_ep < warmup_ep:
+            return float(step_ep + 1) / float(max(1, warmup_ep))
+        prog = float(step_ep - warmup_ep) / float(max(1, rem_epochs - warmup_ep))
+        return 0.06 + 0.94 * 0.5 * (1.0 + math.cos(math.pi * min(1.0, prog)))
 
     sched = torch.optim.lr_scheduler.LambdaLR(opt, lr_lambda)
     scaler = torch.amp.GradScaler("cuda", enabled=(use_cuda and not use_bf16))
 
-    # Val takip seti (ilk 4 val klibi hizli ODE dogrulamasi)
     val_track = []
     for rm_v, vm_v, c33_v in val_items[:4]:
         cn = np.concatenate([(vm_v.astype(np.float32) - vtl_mean) / vtl_std, (c33_v.astype(np.float32) - c33_mean) / c33_std], axis=0)
         val_track.append((torch.from_numpy(cn).unsqueeze(0).to(device), torch.from_numpy(rm_v.astype(np.float32)).unsqueeze(0).to(device)))
     val_vtl_l1 = float(np.mean([float(F.l1_loss(torch.from_numpy(vm_v.astype(np.float32)), torch.from_numpy(rm_v.astype(np.float32))).item()) for rm_v, vm_v, _ in val_items[:4]]))
 
-    ckpt_path = os.path.join(args.out_dir, "noriko_flow_v23_math_only.pt")
-    train_hist, val_epochs, val_mel_hist = [], [], []
-    best_val_mel = 999.0
-    best_state = None
-    completed_ep = 0
+    ckpt_path = os.path.join(args.out_dir, args.out_ckpt_name)
+    train_epochs, train_hist, val_epochs, val_mel_hist = [], [], [], []
+    completed_ep = start_ep
 
     t_flow0 = time.time()
-    print(f"\n=== FLOWMELNET EGITIM BASLIYOR ({args.epochs} ep, {len(loader)} adim/ep, max {args.max_minutes:.0f} dk) ===", flush=True)
-    for ep in range(1, args.epochs + 1):
+    print(f"\n=== FLOWMELNET EGITIM BASLIYOR (Ep {start_ep+1}..{args.epochs}, {len(loader)} adim/ep, max {args.max_minutes:.0f} dk) ===", flush=True)
+    for ep in range(start_ep + 1, args.epochs + 1):
         net_raw.train()
         ep_cfm, ep_grad, ep_mod, steps = 0.0, 0.0, 0.0, 0
         aux_ramp = min(1.0, max(0.0, float(ep - args.aux_start_ep) / float(max(1, args.aux_ramp_ep))))
@@ -454,7 +477,6 @@ def main():
                         x1_hat_mel = x1_hat_norm * t_real_std + t_real_mean
                         x1_real_mel = x1 * t_real_std + t_real_mean
 
-                        # no_time_grad: yalnizca frekans-ekseni Mel gradyani
                         df_h = x1_hat_mel[:, 1:, :] - x1_hat_mel[:, :-1, :]
                         df_r = x1_real_mel[:, 1:, :] - x1_real_mel[:, :-1, :]
                         pb_g = (df_h - df_r).abs().mean(dim=(1, 2))
@@ -462,7 +484,6 @@ def main():
                         loss = loss + (aux_ramp * args.w_grad) * l_g
                         lg_v = float(l_g.item())
 
-                        # 2-20 Hz bant-sinirli zarf modulasyonu
                         pb_m = mod_loss_fn(x1_hat_mel, x1_real_mel)
                         l_m = (pb_m * w_t).sum() / w_sum
                         loss = loss + (aux_ramp * args.w_mod) * l_m
@@ -483,7 +504,7 @@ def main():
                 torch.nn.utils.clip_grad_norm_(net_raw.parameters(), 2.0)
                 opt.step()
 
-            update_ema(net_ema, net_raw, 0.995 if ep <= 25 else 0.9985)
+            update_ema(net_ema, net_raw, 0.9985 if ep > 25 else 0.995)
             ep_cfm += float(loss_cfm.item())
             ep_grad += lg_v
             ep_mod += lm_v
@@ -491,10 +512,11 @@ def main():
 
         sched.step()
         completed_ep = ep
+        train_epochs.append(ep)
         train_hist.append(ep_cfm / max(1, steps))
 
         elapsed_m = (time.time() - t_flow0) / 60.0
-        do_val = (ep == 1 or ep % 10 == 0 or ep == args.epochs or elapsed_m >= args.max_minutes)
+        do_val = (ep == start_ep + 1 or ep % 20 == 0 or ep == args.epochs or elapsed_m >= args.max_minutes)
         if do_val:
             net_ema.eval()
             v_l1s = []
@@ -515,7 +537,7 @@ def main():
                 flush=True,
             )
 
-        if args.backup_every_ep > 0 and ep % args.backup_every_ep == 0 and ep < args.epochs and best_state is not None:
+        if args.backup_every_ep > 0 and (ep - start_ep) % args.backup_every_ep == 0 and ep < args.epochs and best_state is not None:
             torch.save({
                 "model": best_state,
                 "real_mean": real_mean, "real_std": real_std,
@@ -526,13 +548,12 @@ def main():
                 "mode": "v23_math_only_2_20hz_no_time_grad_vtl_prosody",
             }, ckpt_path)
             gd.upload_file(ckpt_path, args.drive_dst)
-            print(f"  [DRIVE YEDEK OK] Ep {ep} -> {args.drive_dst}/noriko_flow_v23_math_only.pt", flush=True)
+            print(f"  [DRIVE YEDEK OK] Ep {ep} -> {args.drive_dst}/{args.out_ckpt_name}", flush=True)
 
         if elapsed_m >= args.max_minutes:
             print(f"  [SURE SINIRI] {elapsed_m:.1f} dk doldu, Ep {ep}'de guvenle sonlandiriliyor.", flush=True)
             break
 
-    # En iyi EMA agirliklarini yukle ve Drive'a kaydet
     if best_state is not None:
         net_ema.load_state_dict(best_state)
     net_ema.eval()
@@ -546,13 +567,16 @@ def main():
         "mode": "v23_math_only_2_20hz_no_time_grad_vtl_prosody",
     }, ckpt_path)
     gd.upload_file(ckpt_path, args.drive_dst)
-    print(f"[DRIVE MODEL OK] {args.drive_dst}/noriko_flow_v23_math_only.pt (Ep {completed_ep}, Val4 Mel100={best_val_mel:.4f})", flush=True)
+    print(f"[DRIVE MODEL OK] {args.drive_dst}/{args.out_ckpt_name} (Ep {completed_ep}, Val4 Mel100={best_val_mel:.4f})", flush=True)
 
     # ==================== ZORUNLU CIFT DOGRULAMA ====================
     bigvgan_model = bigvgan_model.to(device).eval()
 
-    def infer_flow_wav(vm_np, c33_np, cfg_scale: float):
-        cn = np.concatenate([(vm_np - vtl_mean) / vtl_std, (c33_np - c33_mean) / c33_std], axis=0)
+    def infer_flow_wav(vm_np, c33_np, cfg_scale: float, z_clamp: float = 0.0):
+        c33_n = (c33_np - c33_mean) / c33_std
+        if z_clamp > 0.0:
+            c33_n = np.clip(c33_n, -z_clamp, z_clamp)
+        cn = np.concatenate([(vm_np - vtl_mean) / vtl_std, c33_n], axis=0)
         tc = torch.from_numpy(cn).unsqueeze(0).to(device)
         with torch.inference_mode():
             pred_n = sample_ode_midpoint(net_ema, tc, steps=16, cfg_scale=cfg_scale, seed=42)
@@ -571,22 +595,60 @@ def main():
 
     L_ja = min(len(ja_ref), len(ja_vtl), len(ja_flow10), len(ja_flow125))
     ja_ref, ja_vtl, ja_flow10, ja_flow125 = ja_ref[:L_ja], ja_vtl[:L_ja], ja_flow10[:L_ja], ja_flow125[:L_ja]
-    write_wav_24k(os.path.join(args.out_dir, "noriko_s3_ja_ref.wav"), ja_ref)
-    write_wav_24k(os.path.join(args.out_dir, "noriko_s3_ja_vtl.wav"), ja_vtl)
-    write_wav_24k(os.path.join(args.out_dir, "noriko_s3_ja_flow_cfg10.wav"), ja_flow10)
-    write_wav_24k(os.path.join(args.out_dir, "noriko_s3_ja_flow_cfg125.wav"), ja_flow125)
+    write_wav_24k(os.path.join(args.out_dir, "noriko_s3_ep500_ja_ref.wav"), ja_ref)
+    write_wav_24k(os.path.join(args.out_dir, "noriko_s3_ep500_ja_flow_cfg10.wav"), ja_flow10)
+    write_wav_24k(os.path.join(args.out_dir, "noriko_s3_ep500_ja_flow_cfg125.wav"), ja_flow125)
 
     ja_mel_vtl = float(np.mean(np.abs(ja_vm - ja_rm)))
     ja_mel_10 = float(np.mean(np.abs(ja_m10 - ja_rm)))
     ja_mel_125 = float(np.mean(np.abs(ja_m125 - ja_rm)))
 
-    # 2) Diller-arasi Sifir-Atis Turkce Testi (clip_c4_1064.npz +1 oktav F0 -> Noriko kadin VTL -> Flow -> BigVGAN)
-    print("\n=== DILLER-ARASI SIFIR-ATIS TURKCE TESTI (clip_c4_1064.npz -> NORIKO KADIN VTL + FLOW) ===", flush=True)
+    # 2) Diller-arasi Sifir-Atis Turkce Testi (clip_c4_1064.npz)
+    print("\n=== DILLER-ARASI SIFIR-ATIS TURKCE TESTI (A: NORIKO W3 | B: Z-CLAMP +1 OKTAV) ===", flush=True)
     tr_npz_p = download_tr_clip(args.repo, args.tr_dataset_tag, args.tr_val_clip, os.path.join(args.work_dir, "tr_val"))
     td = np.load(tr_npz_p)
     tr_ref_male = td["real_int16"].astype(np.float32) / 32768.0
-    m30_tr_93 = (td["motor30_f16"] if "motor30_f16" in td else td["motor30"]).astype(np.float32)  # [T_93, 30] = [19 tract, 11 glottis]
+    m30_tr_93 = (td["motor30_f16"] if "motor30_f16" in td else td["motor30"]).astype(np.float32)
+    rms_ref_tr = float(np.sqrt(np.mean(tr_ref_male ** 2)) + 1e-6)
 
+    def align_rms(yv, target_rms):
+        yv = yv * (target_rms / (float(np.sqrt(np.mean(yv ** 2))) + 1e-6))
+        pk = float(np.max(np.abs(yv)) + 1e-6)
+        return yv * (0.96 / pk) if pk > 0.96 else yv
+
+    # --- Test A: Uctan-uca Noriko W3 (Turkce ses -> Japonca egitimli Noriko W3 -> Noriko VTL -> Flow) ---
+    w3_p = os.path.join(args.work_dir, "noriko_tensortract_v2_1_400hz.pt")
+    gd.download_file(args.drive_w3, "noriko_tensortract_v2_1_400hz.pt", w3_p)
+    ck_w3 = torch.load(w3_p, map_location=device, weights_only=False)
+    w3_net = NorikoTensorTract400Hz(in_ch=81, hid=320, out_ch=30).to(device).eval()
+    w3_net.load_state_dict(ck_w3["state_dict"])
+    w3_mean = np.asarray(ck_w3["m_mean"], dtype=np.float32)
+    w3_std = np.asarray(ck_w3["m_std"], dtype=np.float32)
+    w3_lo = np.asarray(ck_w3["lo_30"], dtype=np.float32)
+    w3_hi = np.asarray(ck_w3["hi_30"], dtype=np.float32)
+    sr_vtl_w3 = float(ck_w3.get("sr_vtl", SR_VTL_DEFAULT))
+
+    n_vtl_tr = max(10, int(round(len(tr_ref_male) * (sr_vtl_w3 / float(SR)))))
+    mel4_tr, rms4_tr = compute_400hz_audio_feats(tr_ref_male, n_vtl_tr, sr_vtl_w3)
+    lr4_tr = ((np.log(rms4_tr.astype(np.float32) + 1e-4) + 4.5) / 2.0)[None, :]
+    f81_tr = np.concatenate([mel4_tr.astype(np.float32), lr4_tr], axis=0)
+    with torch.inference_mode():
+        mn_w3 = w3_net(torch.from_numpy(f81_tr).unsqueeze(0).to(device)).squeeze(0).cpu().numpy()
+    mp_w3_400 = np.clip(mn_w3 * w3_std[:, None] + w3_mean[:, None], w3_lo[:, None], w3_hi[:, None]).T  # [T_400, 30]
+    del w3_net, ck_w3
+
+    tr_w3_vtl = align_rms(synth_vtl_400hz(mp_w3_400, args.speaker, args.work_dir, "tr_w3_noriko"), rms_ref_tr)
+    with torch.no_grad():
+        tr_w3_vm = get_mel_spectrogram(torch.from_numpy(tr_w3_vtl).unsqueeze(0).to(device), h_bv).squeeze(0).cpu().numpy()
+    n_fr_a = tr_w3_vm.shape[1]
+    mp_w3_93 = F.interpolate(
+        torch.from_numpy(mp_w3_400.T).unsqueeze(0), size=n_fr_a, mode="linear", align_corners=False
+    ).squeeze(0).numpy()
+    tr_w3_pros = extract_f0_voicing_energy_female(tr_w3_vtl, n_fr_a)
+    tr_w3_c33 = np.concatenate([mp_w3_93, tr_w3_pros[:, [1, 2, 3]].T], axis=0).astype(np.float32)
+    tr_w3_flow125, _ = infer_flow_wav(tr_w3_vm, tr_w3_c33, cfg_scale=1.25, z_clamp=0.0)
+
+    # --- Test B: Faz-1 Turkce motor (+1 oktav F0) + cikarimda z-clamp [-3, +3] ---
     import vocaltractlab_cython as vtl
     g_info = vtl.get_param_info("glottis")
     t_info = vtl.get_param_info("tract")
@@ -595,46 +657,35 @@ def main():
     t_lo = np.array([float(p["min"]) for p in t_info], dtype=np.float32)
     t_hi = np.array([float(p["max"]) for p in t_info], dtype=np.float32)
 
-    # Faz 1 [19 tract, 11 glottis] -> Faz 2 [11 glottis, 19 tract] + F0 * 2.0 (+1 oktav kadin sesi)
     t_tr = np.clip(m30_tr_93[:, :19], t_lo[None, :], t_hi[None, :])
     g_tr = np.clip(m30_tr_93[:, 19:].copy(), g_lo[None, :], g_hi[None, :])
     g_tr[:, 0] = np.clip(g_tr[:, 0] * 2.0, g_lo[0], g_hi[0])
-    m30_tr_gfirst_93 = np.concatenate([g_tr, t_tr], axis=1)  # [T_93, 30]
-
-    n_vtl_tr = max(10, int(round(len(tr_ref_male) * (SR_VTL_DEFAULT / float(SR)))))
+    m30_tr_gfirst_93 = np.concatenate([g_tr, t_tr], axis=1)
     m30_tr_400 = F.interpolate(
         torch.from_numpy(m30_tr_gfirst_93.T).unsqueeze(0), size=n_vtl_tr, mode="linear", align_corners=False
-    ).squeeze(0).numpy().T  # [T_400, 30]
-
-    tr_vtl_noriko = synth_vtl_400hz(m30_tr_400, args.speaker, args.work_dir, "tr_noriko")
-    # RMS hizalama (Noriko egitim dagilimiyla uyumlu)
-    rms_ref_tr = float(np.sqrt(np.mean(tr_ref_male ** 2)) + 1e-6)
-    rms_vtl_tr = float(np.sqrt(np.mean(tr_vtl_noriko ** 2)) + 1e-6)
-    tr_vtl_noriko = tr_vtl_noriko * (rms_ref_tr / rms_vtl_tr)
-    pk = float(np.max(np.abs(tr_vtl_noriko)) + 1e-6)
-    if pk > 0.96:
-        tr_vtl_noriko = tr_vtl_noriko * (0.96 / pk)
-
+    ).squeeze(0).numpy().T
+    tr_b_vtl = align_rms(synth_vtl_400hz(m30_tr_400, args.speaker, args.work_dir, "tr_b_noriko"), rms_ref_tr)
     with torch.no_grad():
-        tr_vm = get_mel_spectrogram(torch.from_numpy(tr_vtl_noriko).unsqueeze(0).to(device), h_bv).squeeze(0).cpu().numpy()
-    n_fr_tr = tr_vm.shape[1]
-    m30_tr_match = F.interpolate(
-        torch.from_numpy(m30_tr_gfirst_93.T).unsqueeze(0), size=n_fr_tr, mode="linear", align_corners=False
+        tr_b_vm = get_mel_spectrogram(torch.from_numpy(tr_b_vtl).unsqueeze(0).to(device), h_bv).squeeze(0).cpu().numpy()
+    n_fr_b = tr_b_vm.shape[1]
+    m30_b_93 = F.interpolate(
+        torch.from_numpy(m30_tr_gfirst_93.T).unsqueeze(0), size=n_fr_b, mode="linear", align_corners=False
     ).squeeze(0).numpy()
-    tr_pros = extract_f0_voicing_energy_female(tr_vtl_noriko, n_fr_tr)
-    tr_c33 = np.concatenate([m30_tr_match, tr_pros[:, [1, 2, 3]].T], axis=0).astype(np.float32)
+    tr_b_pros = extract_f0_voicing_energy_female(tr_b_vtl, n_fr_b)
+    tr_b_c33 = np.concatenate([m30_b_93, tr_b_pros[:, [1, 2, 3]].T], axis=0).astype(np.float32)
+    tr_zclamp_flow125, _ = infer_flow_wav(tr_b_vm, tr_b_c33, cfg_scale=1.25, z_clamp=3.0)
 
-    tr_flow10, _ = infer_flow_wav(tr_vm, tr_c33, cfg_scale=1.0)
-    tr_flow125, _ = infer_flow_wav(tr_vm, tr_c33, cfg_scale=1.25)
+    L_tr = min(len(tr_ref_male), len(tr_w3_vtl), len(tr_w3_flow125), len(tr_zclamp_flow125))
+    tr_ref_male = tr_ref_male[:L_tr]
+    tr_w3_vtl = tr_w3_vtl[:L_tr]
+    tr_w3_flow125 = tr_w3_flow125[:L_tr]
+    tr_zclamp_flow125 = tr_zclamp_flow125[:L_tr]
 
-    L_tr = min(len(tr_ref_male), len(tr_vtl_noriko), len(tr_flow10), len(tr_flow125))
-    tr_ref_male, tr_vtl_noriko, tr_flow10, tr_flow125 = tr_ref_male[:L_tr], tr_vtl_noriko[:L_tr], tr_flow10[:L_tr], tr_flow125[:L_tr]
-    write_wav_24k(os.path.join(args.out_dir, "noriko_s3_tr_ref_male.wav"), tr_ref_male)
-    write_wav_24k(os.path.join(args.out_dir, "noriko_s3_tr_vtl_noriko.wav"), tr_vtl_noriko)
-    write_wav_24k(os.path.join(args.out_dir, "noriko_s3_tr_flow_cfg10.wav"), tr_flow10)
-    write_wav_24k(os.path.join(args.out_dir, "noriko_s3_tr_flow_cfg125.wav"), tr_flow125)
+    write_wav_24k(os.path.join(args.out_dir, "noriko_s3_ep500_tr_w3_vtl.wav"), tr_w3_vtl)
+    write_wav_24k(os.path.join(args.out_dir, "noriko_s3_ep500_tr_w3_flow_cfg125.wav"), tr_w3_flow125)
+    write_wav_24k(os.path.join(args.out_dir, "noriko_s3_ep500_tr_zclamp_flow_cfg125.wav"), tr_zclamp_flow125)
 
-    # 3) Whisper-medium Cift Dil ASR Degerlendirmesi (Japonca + Turkce)
+    # 3) Whisper-medium ASR
     bigvgan_model = bigvgan_model.cpu()
     net_ema = net_ema.cpu()
     if use_cuda:
@@ -652,19 +703,18 @@ def main():
         return w_proc.batch_decode(ids, skip_special_tokens=True)[0].strip()
 
     ja_txt_ref = transcribe(ja_ref, "ja")
-    ja_txt_vtl = transcribe(ja_vtl, "ja")
     ja_txt_10 = transcribe(ja_flow10, "ja")
     ja_txt_125 = transcribe(ja_flow125, "ja")
 
     tr_txt_ref = transcribe(tr_ref_male, "tr")
-    tr_txt_vtl = transcribe(tr_vtl_noriko, "tr")
-    tr_txt_10 = transcribe(tr_flow10, "tr")
-    tr_txt_125 = transcribe(tr_flow125, "tr")
+    tr_txt_w3_vtl = transcribe(tr_w3_vtl, "tr")
+    tr_txt_w3_flow = transcribe(tr_w3_flow125, "tr")
+    tr_txt_zc_flow = transcribe(tr_zclamp_flow125, "tr")
 
     # Grafik
     fig, axes = plt.subplots(1, 2, figsize=(12, 4.3))
-    axes[0].plot(range(1, len(train_hist) + 1), train_hist, color="#2563eb", lw=1.8, label="Train CFM Loss")
-    axes[0].set_title(f"Noriko 20h FlowMelNet v2.3 (math_only, 2-20 Hz) | Ep {completed_ep}")
+    axes[0].plot(train_epochs, train_hist, color="#2563eb", lw=1.8, label="Train CFM Loss")
+    axes[0].set_title(f"Noriko 20h FlowMelNet v2.3 (Ep {start_ep} -> {completed_ep})")
     axes[0].set_xlabel("Epoch")
     axes[0].set_ylabel("CFM Loss")
     axes[0].legend()
@@ -672,57 +722,60 @@ def main():
 
     axes[1].plot(val_epochs, val_mel_hist, "o-", color="#16a34a", lw=2, label=f"Val4 Mel100 L1 (best {best_val_mel:.4f})")
     axes[1].axhline(val_vtl_l1, color="#64748b", ls="--", label=f"VTL Giris ({val_vtl_l1:.4f})")
-    axes[1].set_title(f"JA CER: {char_error_rate(ja_txt_ref, ja_txt_10)*100:.1f}% | TR Zero-Shot CER: {char_error_rate(tr_txt_ref, tr_txt_10)*100:.1f}%")
+    axes[1].set_title(
+        f"JA CER: {char_error_rate(ja_txt_ref, ja_txt_125)*100:.1f}% | "
+        f"TR W3-Flow CER: {char_error_rate(tr_txt_ref, tr_txt_w3_flow)*100:.1f}%"
+    )
     axes[1].set_xlabel("Epoch")
     axes[1].set_ylabel("Mel100 L1")
     axes[1].legend()
     axes[1].grid(alpha=0.3)
     plt.tight_layout()
-    plt.savefig(os.path.join(args.out_dir, "step3_1_noriko_flow_grafik.png"), dpi=140)
+    plt.savefig(os.path.join(args.out_dir, "step3_1_noriko_flow_ep500_grafik.png"), dpi=140)
     plt.close(fig)
 
     summary = {
         "gpu": gpu_name,
         "train_clips": len(train_items),
         "val_clips": len(val_items),
+        "start_epoch": start_ep,
         "epochs_completed": completed_ep,
         "best_val4_mel100_l1": round(best_val_mel, 4),
         "val4_vtl_mel100_l1": round(val_vtl_l1, 4),
+        "ckpt_name": args.out_ckpt_name,
         "speaker": os.path.basename(args.speaker),
         "ja_val_clip": ja_cid,
         "ja_mel100_vtl": round(ja_mel_vtl, 4),
         "ja_mel100_flow_cfg10": round(ja_mel_10, 4),
         "ja_mel100_flow_cfg125": round(ja_mel_125, 4),
-        "ja_cer_vtl_pct": round(char_error_rate(ja_txt_ref, ja_txt_vtl) * 100.0, 2),
         "ja_cer_flow_cfg10_pct": round(char_error_rate(ja_txt_ref, ja_txt_10) * 100.0, 2),
         "ja_cer_flow_cfg125_pct": round(char_error_rate(ja_txt_ref, ja_txt_125) * 100.0, 2),
         "ja_buzz93_ref_db": round(compute_buzz93_db(ja_ref), 2),
         "ja_buzz93_flow_cfg10_db": round(compute_buzz93_db(ja_flow10), 2),
         "ja_buzz93_flow_cfg125_db": round(compute_buzz93_db(ja_flow125), 2),
         "ja_ref_text": ja_txt_ref,
-        "ja_flow10_text": ja_txt_10,
         "ja_flow125_text": ja_txt_125,
         "tr_zeroshot_clip": args.tr_val_clip,
-        "tr_cer_vtl_noriko_pct": round(char_error_rate(tr_txt_ref, tr_txt_vtl) * 100.0, 2),
-        "tr_wer_vtl_noriko_pct": round(word_error_rate(tr_txt_ref, tr_txt_vtl) * 100.0, 2),
-        "tr_cer_flow_cfg10_pct": round(char_error_rate(tr_txt_ref, tr_txt_10) * 100.0, 2),
-        "tr_wer_flow_cfg10_pct": round(word_error_rate(tr_txt_ref, tr_txt_10) * 100.0, 2),
-        "tr_cer_flow_cfg125_pct": round(char_error_rate(tr_txt_ref, tr_txt_125) * 100.0, 2),
-        "tr_wer_flow_cfg125_pct": round(word_error_rate(tr_txt_ref, tr_txt_125) * 100.0, 2),
-        "tr_buzz93_flow_cfg10_db": round(compute_buzz93_db(tr_flow10), 2),
-        "tr_buzz93_flow_cfg125_db": round(compute_buzz93_db(tr_flow125), 2),
+        "tr_w3_vtl_cer_pct": round(char_error_rate(tr_txt_ref, tr_txt_w3_vtl) * 100.0, 2),
+        "tr_w3_vtl_wer_pct": round(word_error_rate(tr_txt_ref, tr_txt_w3_vtl) * 100.0, 2),
+        "tr_w3_flow_cer_pct": round(char_error_rate(tr_txt_ref, tr_txt_w3_flow) * 100.0, 2),
+        "tr_w3_flow_wer_pct": round(word_error_rate(tr_txt_ref, tr_txt_w3_flow) * 100.0, 2),
+        "tr_w3_flow_buzz93_db": round(compute_buzz93_db(tr_w3_flow125), 2),
+        "tr_zclamp_flow_cer_pct": round(char_error_rate(tr_txt_ref, tr_txt_zc_flow) * 100.0, 2),
+        "tr_zclamp_flow_wer_pct": round(word_error_rate(tr_txt_ref, tr_txt_zc_flow) * 100.0, 2),
+        "tr_zclamp_flow_buzz93_db": round(compute_buzz93_db(tr_zclamp_flow125), 2),
         "tr_ref_text": tr_txt_ref,
-        "tr_vtl_text": tr_txt_vtl,
-        "tr_flow10_text": tr_txt_10,
-        "tr_flow125_text": tr_txt_125,
+        "tr_w3_vtl_text": tr_txt_w3_vtl,
+        "tr_w3_flow_text": tr_txt_w3_flow,
+        "tr_zclamp_flow_text": tr_txt_zc_flow,
         "elapsed_min": round((time.time() - t0_all) / 60.0, 1),
         "timestamp": (datetime.datetime.utcnow() + datetime.timedelta(hours=3)).strftime("%H:%M:%S (TR)"),
     }
-    sum_p = os.path.join(args.out_dir, "step3_1_noriko_flow_summary.json")
+    sum_p = os.path.join(args.out_dir, "step3_1_noriko_flow_ep500_summary.json")
     with open(sum_p, "w", encoding="utf-8") as f:
         json.dump(summary, f, ensure_ascii=False, indent=2)
     gd.upload_file(sum_p, args.drive_dst)
-    print("\n=== FAZ 2 ADIM 3.1 NORIKO 20H FLOWMELNET OZET ===", flush=True)
+    print("\n=== FAZ 2 ADIM 3.1 NORIKO 20H FLOWMELNET (EP 500) OZET ===", flush=True)
     print(json.dumps(summary, ensure_ascii=False, indent=2), flush=True)
 
 
