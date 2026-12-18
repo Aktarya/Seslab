@@ -7,17 +7,29 @@ on:
   workflow_dispatch:
     inputs:
       epochs:
-        description: 'FlowMelNet egitim epoch sayisi (20 saatlik veri)'
+        description: 'Hedef toplam epoch sayisi'
         required: false
-        default: '150'
+        default: '500'
       batch_size:
         description: 'Batch size'
         required: false
         default: '32'
+      lr:
+        description: 'Ogrenme orani'
+        required: false
+        default: '2.2e-4'
       max_minutes:
         description: 'Maksimum egitim suresi (dk)'
         required: false
-        default: '110'
+        default: '115'
+      resume_drive_file:
+        description: 'Drive step3 klasorunden devam edilecek .pt (bos ise sifirdan)'
+        required: false
+        default: 'noriko_flow_v23_math_only.pt'
+      out_ckpt_name:
+        description: 'Drive kayit dosya adi (eski model ezilmez)'
+        required: false
+        default: 'noriko_flow_v23_ep500.pt'
 
 jobs:
   train-noriko-step3-1-flow:
@@ -36,9 +48,12 @@ jobs:
           GDRIVE_CLIENT_ID: ${{ secrets.GDRIVE_CLIENT_ID }}
           GDRIVE_CLIENT_SECRET: ${{ secrets.GDRIVE_CLIENT_SECRET }}
           GDRIVE_REFRESH_TOKEN: ${{ secrets.GDRIVE_REFRESH_TOKEN }}
-          EPOCHS: ${{ github.event.inputs.epochs || '150' }}
+          EPOCHS: ${{ github.event.inputs.epochs || '500' }}
           BATCH_SIZE: ${{ github.event.inputs.batch_size || '32' }}
-          MAX_MINUTES: ${{ github.event.inputs.max_minutes || '110' }}
+          LR: ${{ github.event.inputs.lr || '2.2e-4' }}
+          MAX_MINUTES: ${{ github.event.inputs.max_minutes || '115' }}
+          RESUME_FILE: ${{ github.event.inputs.resume_drive_file || '' }}
+          OUT_CKPT: ${{ github.event.inputs.out_ckpt_name || 'noriko_flow_v23_ep500.pt' }}
         run: |
           pip install -q google-colab-cli
           mkdir -p out_bundle results /tmp/s3_in
@@ -149,17 +164,20 @@ jobs:
               run("git clone --depth 1 https://github.com/NVIDIA/BigVGAN.git /content/BigVGAN")
               run("pip install -q vocaltractlab-cython transformers huggingface_hub soundfile librosa scipy matplotlib google-auth google-api-python-client")
 
+              resume_arg = " --resume-drive-file __RESUME_FILE__" if "__RESUME_FILE__" else ""
               run(
                   "python3 -u /content/Seslab/scripts/train_noriko_step3_1_flow_v23.py "
                   "--drive-src Projeler/Seslab/datasets/dataset-20h-noriko-vtl-r2-400hz "
                   "--drive-dst Projeler/Seslab/models/step3-noriko-20h-flow-bigvgan "
+                  "--out-ckpt-name __OUT_CKPT__ "
                   "--speaker /content/Seslab/results/noriko_w02_r2_classic_opt.speaker "
                   "--bigvgan-dir /content/BigVGAN "
                   "--epochs __EPOCHS__ "
                   "--batch-size __BATCH_SIZE__ "
+                  "--lr __LR__ "
                   "--max-minutes __MAX_MINUTES__ "
                   "--work-dir /content/work_step3_noriko "
-                  "--out-dir /content/out_step3_noriko"
+                  "--out-dir /content/out_step3_noriko" + resume_arg
               )
 
               run("tar --exclude='*.pt' -czf /content/step3_noriko_media.tar.gz -C /content/out_step3_noriko .")
@@ -179,7 +197,10 @@ jobs:
               runner.replace("__REPO__", "${GITHUB_REPOSITORY}")
                     .replace("__EPOCHS__", "${EPOCHS}")
                     .replace("__BATCH_SIZE__", "${BATCH_SIZE}")
+                    .replace("__LR__", "${LR}")
                     .replace("__MAX_MINUTES__", "${MAX_MINUTES}")
+                    .replace("__RESUME_FILE__", "${RESUME_FILE}")
+                    .replace("__OUT_CKPT__", "${OUT_CKPT}")
           )
           with open("/content/bg_runner.py", "w") as f:
               f.write(textwrap.dedent(runner).lstrip("\n"))
@@ -270,15 +291,15 @@ jobs:
           colab --auth=adc download -s "$SESSION" /content/step3_noriko_media.tar.gz ./out_bundle/step3_noriko_media.tar.gz
           tar -xzf ./out_bundle/step3_noriko_media.tar.gz -C ./out_bundle/
           ls -la ./out_bundle/
-          cp -f out_bundle/noriko_s3_*.wav out_bundle/step3_1_noriko_flow_grafik.png out_bundle/step3_1_noriko_flow_summary.json results/ 2>/dev/null || true
+          cp -f out_bundle/noriko_s3_*.wav out_bundle/step3_1_noriko_flow_*.png out_bundle/step3_1_noriko_flow_*.json results/ 2>/dev/null || true
 
       - name: Ses, grafik ve ozet paketini Artifact olarak yukle
         if: always()
         uses: actions/upload-artifact@v4
         with:
-          name: step3-1-noriko-flow-results
+          name: step3-1-noriko-flow-ep500-results
           path: |
             results/noriko_s3_*.wav
-            results/step3_1_noriko_flow_grafik.png
-            results/step3_1_noriko_flow_summary.json
+            results/step3_1_noriko_flow_*.png
+            results/step3_1_noriko_flow_*.json
           if-no-files-found: ignore
