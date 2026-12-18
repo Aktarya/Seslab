@@ -406,6 +406,17 @@ def main():
     with open(meta_path, "r", encoding="utf-8") as f:
         meta = json.load(f)
     sr_vtl = float(meta["sr_vtl"])
+    if len(meta.get("g_lo", [])) != 11 or len(meta.get("t_lo", [])) != 19:
+        import vocaltractlab_cython as vtl
+        g_info = vtl.get_param_info("glottis")
+        t_info = vtl.get_param_info("tract")
+        meta["g_names"] = [p["name"] for p in g_info]
+        meta["g_lo"] = [float(p["min"]) for p in g_info]
+        meta["g_hi"] = [float(p["max"]) for p in g_info]
+        meta["t_names"] = [p["name"] for p in t_info]
+        meta["t_lo"] = [float(p["min"]) for p in t_info]
+        meta["t_hi"] = [float(p["max"]) for p in t_info]
+        print("[META DUZELTME] VTL 11 glottis + 19 tract sinirlari dogrudan vocaltractlab_cython'dan dolduruldu.", flush=True)
     lo_30 = np.array(meta["g_lo"] + meta["t_lo"], dtype=np.float32)
     hi_30 = np.array(meta["g_hi"] + meta["t_hi"], dtype=np.float32)
     g_names = meta["g_names"]
