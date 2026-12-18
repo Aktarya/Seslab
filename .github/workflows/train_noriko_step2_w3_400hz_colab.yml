@@ -22,6 +22,18 @@ on:
         description: 'W3 Motor batch size'
         required: false
         default: '48'
+      drive_src:
+        description: 'Drive veri seti klasoru'
+        required: false
+        default: 'Projeler/Seslab/datasets/dataset-20h-noriko-vtl-init-400hz'
+      drive_dst:
+        description: 'Drive model kayit klasoru'
+        required: false
+        default: 'Projeler/Seslab/models/step2-noriko-w3-400hz'
+      speaker:
+        description: 'VTL speaker dosya yolu (Colab icinde)'
+        required: false
+        default: '/content/Seslab/results/noriko_w02_opt.speaker'
 
 jobs:
   train-noriko-step2-w3-400hz:
@@ -44,6 +56,9 @@ jobs:
           INV_EPOCHS: ${{ github.event.inputs.inv_epochs || '65' }}
           SURR_BATCH: ${{ github.event.inputs.surr_batch || '64' }}
           INV_BATCH: ${{ github.event.inputs.inv_batch || '48' }}
+          DRIVE_SRC: ${{ github.event.inputs.drive_src || 'Projeler/Seslab/datasets/dataset-20h-noriko-vtl-init-400hz' }}
+          DRIVE_DST: ${{ github.event.inputs.drive_dst || 'Projeler/Seslab/models/step2-noriko-w3-400hz' }}
+          SPEAKER_PATH: ${{ github.event.inputs.speaker || '/content/Seslab/results/noriko_w02_opt.speaker' }}
         run: |
           pip install -q google-colab-cli
           mkdir -p out_bundle results /tmp/s2_in
@@ -155,6 +170,9 @@ jobs:
 
               run(
                   "python3 -u /content/Seslab/scripts/train_noriko_step2_w3_400hz.py "
+                  "--drive-src __DRIVE_SRC__ "
+                  "--drive-dst __DRIVE_DST__ "
+                  "--speaker __SPEAKER_PATH__ "
                   "--surr-epochs __SURR_EPOCHS__ "
                   "--inv-epochs __INV_EPOCHS__ "
                   "--surr-batch __SURR_BATCH__ "
@@ -182,6 +200,9 @@ jobs:
                     .replace("__INV_EPOCHS__", "${INV_EPOCHS}")
                     .replace("__SURR_BATCH__", "${SURR_BATCH}")
                     .replace("__INV_BATCH__", "${INV_BATCH}")
+                    .replace("__DRIVE_SRC__", "${DRIVE_SRC}")
+                    .replace("__DRIVE_DST__", "${DRIVE_DST}")
+                    .replace("__SPEAKER_PATH__", "${SPEAKER_PATH}")
           )
           with open("/content/bg_runner.py", "w") as f:
               f.write(textwrap.dedent(runner).lstrip("\n"))
