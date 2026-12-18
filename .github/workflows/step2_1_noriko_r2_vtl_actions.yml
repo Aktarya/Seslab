@@ -28,7 +28,7 @@ jobs:
       - name: Bagimliliklari kur (CPU Torch + VTL + Librosa)
         run: |
           pip install -q --index-url https://download.pytorch.org/whl/cpu torch
-          pip install -q vocaltractlab-cython soundfile librosa scipy google-auth google-api-python-client
+          pip install -q vocaltractlab-cython soundfile librosa scipy matplotlib google-auth google-api-python-client
 
       - name: Shard ${{ matrix.shard_id }} sentezle (400.909 Hz, noriko_w02_r2_classic_opt.speaker)
         env:
