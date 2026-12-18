@@ -207,9 +207,9 @@ def main():
         wid, items = tup
         env = dict(os.environ)
         env["PYTHONPATH"] = worker_dirs[wid] + (":" + env["PYTHONPATH"] if env.get("PYTHONPATH") else "")
-        # 25'erli gruplar halinde sentezle (bellek & crash izolasyonu)
-        for st in range(0, len(items), 25):
-            sub = items[st:st + 25]
+        # 10'arli gruplar halinde sentezle (bellek & crash izolasyonu, genis timeout)
+        for st in range(0, len(items), 10):
+            sub = items[st:st + 10]
             py_code = (
                 "import vocaltractlab_cython as vtl\n"
                 + "\n".join(
@@ -217,8 +217,19 @@ def main():
                     for cid, mp, op in sub
                 )
             )
-            subprocess.run([sys.executable, "-c", py_code], env=env, timeout=600)
-            if (st + len(sub)) % 50 == 0 or (st + len(sub)) == len(items):
+            try:
+                subprocess.run([sys.executable, "-c", py_code], env=env, timeout=1800)
+            except subprocess.TimeoutExpired:
+                print(f"  [UYARI] Worker {wid} batch {st} zaman asimi, tekil fallback deneniyor...", flush=True)
+                for cid, mp, op in sub:
+                    if os.path.isfile(op) and os.path.getsize(op) >= 1000:
+                        continue
+                    one_code = f"import vocaltractlab_cython as vtl\nvtl.motor_file_to_audio_file({json.dumps(mp)}, {json.dumps(op)})"
+                    try:
+                        subprocess.run([sys.executable, "-c", one_code], env=env, timeout=300)
+                    except Exception as e:
+                        print(f"  [SKIP] {cid}: {e}", flush=True)
+            if (st + len(sub)) % 40 == 0 or (st + len(sub)) == len(items):
                 print(f"  VTL Worker {wid}: {st+len(sub)}/{len(items)} ({(time.perf_counter()-t0)/60:.1f} dk)", flush=True)
 
     with ThreadPoolExecutor(max_workers=n_w) as ex:
