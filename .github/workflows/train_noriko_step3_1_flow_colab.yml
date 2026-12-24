@@ -1,4 +1,4 @@
-name: Faz 2 Adim 3.1 - Noriko 20h FlowMelNet (v2.3 math_only, 2-20 Hz, A100->L4)
+name: Faz 2 Adim 3.1 - Noriko 20h FlowMelNet (Yakalayici Attach, Ep 150->500)
 
 permissions:
   contents: write
@@ -21,7 +21,7 @@ on:
       max_minutes:
         description: 'Maksimum egitim suresi (dk)'
         required: false
-        default: '115'
+        default: '210'
       resume_drive_file:
         description: 'Drive step3 klasorunden devam edilecek .pt (bos ise sifirdan)'
         required: false
@@ -30,18 +30,22 @@ on:
         description: 'Drive kayit dosya adi (eski model ezilmez)'
         required: false
         default: 'noriko_flow_v23_ep500.pt'
+      attach_wait_min:
+        description: 'Tarayici Colab A100/L4 bekleme suresi (dk)'
+        required: false
+        default: '15'
 
 jobs:
   train-noriko-step3-1-flow:
     runs-on: ubuntu-latest
-    timeout-minutes: 240
+    timeout-minutes: 300
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
         with:
           python-version: '3.12'
 
-      - name: Colab CLI (A100->L4) uzerinde Noriko 20h Adim 3.1 FlowMelNet Egitimi
+      - name: Colab Yakalayici (Attach A100/L4) + Noriko 20h Adim 3.1 FlowMelNet Egitimi
         env:
           COLAB_REFRESH_TOKEN: ${{ secrets.COLAB_REFRESH_TOKEN }}
           GITHUB_REPOSITORY: ${{ github.repository }}
@@ -51,9 +55,10 @@ jobs:
           EPOCHS: ${{ github.event.inputs.epochs || '500' }}
           BATCH_SIZE: ${{ github.event.inputs.batch_size || '32' }}
           LR: ${{ github.event.inputs.lr || '2.2e-4' }}
-          MAX_MINUTES: ${{ github.event.inputs.max_minutes || '115' }}
+          MAX_MINUTES: ${{ github.event.inputs.max_minutes || '210' }}
           RESUME_FILE: ${{ github.event.inputs.resume_drive_file || '' }}
           OUT_CKPT: ${{ github.event.inputs.out_ckpt_name || 'noriko_flow_v23_ep500.pt' }}
+          ATTACH_WAIT_MIN: ${{ github.event.inputs.attach_wait_min || '15' }}
         run: |
           pip install -q google-colab-cli
           mkdir -p out_bundle results /tmp/s3_in
@@ -98,29 +103,54 @@ jobs:
           echo "=== BASLANGIC KREDI DURUMU ==="
           colab --auth=adc usage || true
 
-          ALLOCATED_GPU=""
-          for ROUND in 1 2 3; do
-            if [ -n "$ALLOCATED_GPU" ]; then break; fi
-            echo "=== GPU AYIRMA TURU $ROUND/3 (Oncelik: A100 -> L4) ==="
-            for G in A100 L4; do
-              if [ -n "$ALLOCATED_GPU" ]; then break; fi
-              echo "=== GPU DENENIYOR: $G ==="
-              if colab --auth=adc new -s "$SESSION" --gpu "$G"; then
-                ALLOCATED_GPU="$G"
-                echo "=== SECILEN GPU: $ALLOCATED_GPU ==="
-              else
-                echo "UYARI: $G su an dolu, siradaki GPU deneniyor..."
-                colab --auth=adc stop -s "$SESSION" >/dev/null 2>&1 || true
-              fi
-            done
-            if [ -z "$ALLOCATED_GPU" ] && [ "$ROUND" -lt 3 ]; then
-              sleep 45
-            fi
-          done
-          if [ -z "$ALLOCATED_GPU" ]; then
-            echo "HATA: Colab A100 ve L4 3 turda da alinamadi!"
-            exit 1
-          fi
+          echo "=== YAKALAYICI AKTIF: Tarayicidan A100 veya L4 Colab oturumu bekleniyor ==="
+          SESSION_ENV="$SESSION" WAIT_MIN="$ATTACH_WAIT_MIN" python3 - << 'ATTACHEOF'
+          import os, time
+          from colab_cli.common import State, _apply_proxy_info
+          from colab_cli.auth import AuthProvider
+          from colab_cli.state import SessionState
+
+          sess_name = os.environ["SESSION_ENV"]
+          max_sec = int(float(os.environ.get("WAIT_MIN", "15")) * 60)
+          st = State()
+          st.auth_provider = AuthProvider.ADC
+
+          t0 = time.time()
+          last_log = -999.0
+          while time.time() - t0 < max_sec:
+              try:
+                  assignments = st.client.list_assignments()
+              except Exception as e:
+                  print(f"[YAKALAYICI UYARI] list_assignments gecici hata: {e}", flush=True)
+                  time.sleep(5)
+                  continue
+
+              for a in assignments:
+                  acc = str(getattr(a.accelerator, "value", a.accelerator)).upper()
+                  if "A100" in acc or "L4" in acc:
+                      ss = SessionState(
+                          name=sess_name,
+                          token=a.runtime_proxy_info.token,
+                          url=a.runtime_proxy_info.url,
+                          endpoint=a.endpoint,
+                          variant=str(getattr(a.variant, "value", a.variant)),
+                          accelerator=acc,
+                          machine_shape=str(getattr(a.machine_shape, "value", a.machine_shape)),
+                      )
+                      _apply_proxy_info(ss, a.runtime_proxy_info)
+                      st.store.add(ss)
+                      print(f"=== YAKALANDI! SECILEN GPU: {acc} | endpoint={a.endpoint} ===", flush=True)
+                      raise SystemExit(0)
+
+              el = time.time() - t0
+              if el - last_log >= 30.0:
+                  accs = [str(getattr(a.accelerator, "value", a.accelerator)) for a in assignments]
+                  print(f"  Bekleniyor ({int(el)}/{max_sec} sn) | Su an gorunen oturumlar: {accs}", flush=True)
+                  last_log = el
+              time.sleep(5)
+
+          raise SystemExit(f"HATA: {max_sec} sn icinde A100 veya L4 Colab oturumu bulunamadi!")
+          ATTACHEOF
 
           sleep 5
           UP_OK=0
