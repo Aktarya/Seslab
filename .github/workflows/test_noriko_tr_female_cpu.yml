@@ -13,7 +13,7 @@ jobs:
         with:
           python-version: '3.12'
 
-      - name: Kurulum ve Turkce Kadin Tinisi Testi (W3 + Flow Ep500 + BigVGAN FT)
+      - name: Kurulum ve Turkce Kadin Tinisi + Metin->Motor Testi
         env:
           GDRIVE_CLIENT_ID: ${{ secrets.GDRIVE_CLIENT_ID }}
           GDRIVE_CLIENT_SECRET: ${{ secrets.GDRIVE_CLIENT_SECRET }}
@@ -21,7 +21,7 @@ jobs:
         run: |
           git clone --depth 1 https://github.com/NVIDIA/BigVGAN.git BigVGAN
           pip install -q --extra-index-url https://download.pytorch.org/whl/cpu torch
-          pip install -q vocaltractlab-cython transformers huggingface_hub soundfile librosa scipy google-auth google-api-python-client
+          pip install -q vocaltractlab-cython transformers huggingface_hub soundfile librosa scipy matplotlib google-auth google-api-python-client
           python3 -u scripts/test_noriko_tr_female_cpu.py \
             --speaker results/noriko_w02_r2_classic_opt.speaker \
             --bigvgan-dir BigVGAN \
