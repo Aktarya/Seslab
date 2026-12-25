@@ -544,11 +544,11 @@ def prepare_or_load_tr5h_cache(gd, work_dir: str, drive_tr_cache_dir: str, drive
     tr_dir = os.path.join(work_dir, "tr_5h_raw")
     os.makedirs(tr_dir, exist_ok=True)
 
-    # 1) dataset-5h-v21 (10 parca) indir
+    # 1) Tam 5 saatlik Turkce veri seti (dataset-5h: 5 parca) indir
     npz_list = []
-    for part in range(10):
-        fn = f"dataset_5h_v21_part_{part:02d}.tar.gz"
-        url = f"https://github.com/{repo}/releases/download/dataset-5h-v21/{fn}"
+    for part in range(5):
+        fn = f"seslab_5h_chunk_{part}.tar.gz"
+        url = f"https://github.com/{repo}/releases/download/dataset-5h/{fn}"
         tp = os.path.join(tr_dir, fn)
         subprocess.check_call(["curl", "-sSL", "--retry", "3", "-o", tp, url])
         with tarfile.open(tp, "r:gz") as tf:
@@ -558,9 +558,14 @@ def prepare_or_load_tr5h_cache(gd, work_dir: str, drive_tr_cache_dir: str, drive
                 cid = os.path.splitext(os.path.basename(mem.name))[0]
                 raw = tf.extractfile(mem).read()
                 d = np.load(io.BytesIO(raw))
-                if "real_int16" not in d:
+                if "real_int16" in d:
+                    wav24 = d["real_int16"].astype(np.float32) / 32768.0
+                elif "real_wav" in d:
+                    wav24 = d["real_wav"].astype(np.float32)
+                elif "wav" in d:
+                    wav24 = d["wav"].astype(np.float32)
+                else:
                     continue
-                wav24 = d["real_int16"].astype(np.float32) / 32768.0
                 dur_s = len(wav24) / float(SR)
                 if 1.0 <= dur_s <= 14.5:
                     npz_list.append((cid, wav24))
@@ -584,11 +589,14 @@ def prepare_or_load_tr5h_cache(gd, work_dir: str, drive_tr_cache_dir: str, drive
     motors_100 = []
     with torch.inference_mode():
         for idx, (cid, wav24) in enumerate(npz_list):
-            feats = compute_400hz_audio_feats(wav24, sr=SR, sr_vtl=sr_vtl_w3)  # [T_400, 81]
-            x = torch.from_numpy(feats.T).unsqueeze(0).to(device)
+            n_vtl = max(10, int(round(len(wav24) * (sr_vtl_w3 / float(SR)))))
+            mel4, rms4 = compute_400hz_audio_feats(wav24, n_vtl, sr_vtl_w3)
+            lr4 = ((np.log(rms4.astype(np.float32) + 1e-4) + 4.5) / 2.0)[None, :]
+            f81 = np.concatenate([mel4.astype(np.float32), lr4], axis=0)  # [81, T_400]
+            x = torch.from_numpy(f81).unsqueeze(0).to(device)
             with torch.amp.autocast("cuda", dtype=torch.bfloat16, enabled=(device.type == "cuda")):
-                pred_n = w3_net(x).squeeze(0).float().cpu().numpy().T  # [T_400, 30]
-            mp400 = np.clip(pred_n * w3_std + w3_mean, w3_lo, w3_hi).astype(np.float32)
+                pred_n = w3_net(x).squeeze(0).float().cpu().numpy()  # [30, T_400]
+            mp400 = np.clip(pred_n * w3_std[:, None] + w3_mean[:, None], w3_lo[:, None], w3_hi[:, None]).T.astype(np.float32)
             t100 = max(12, int(round(mp400.shape[0] * (SR_MOTOR_TTS / sr_vtl_w3))))
             m100 = F.interpolate(
                 torch.from_numpy(mp400.T).unsqueeze(0), size=t100, mode="linear", align_corners=False
@@ -1154,6 +1162,15 @@ def main():
     with open(sum_p, "w", encoding="utf-8") as f:
         json.dump(summary, f, ensure_ascii=False, indent=2)
     print(json.dumps(summary, ensure_ascii=False, indent=2), flush=True)
+    # GitHub Actions kotasi dolsa bile sonuclari kaybetmemek icin Drive'a da yedekle
+    bundle_p = os.path.join(args.work_dir, "faz3_3_tts_media.tar.gz")
+    with tarfile.open(bundle_p, "w:gz") as tf:
+        for fn in os.listdir(args.out_dir):
+            fp = os.path.join(args.out_dir, fn)
+            if os.path.isfile(fp) and not fn.endswith(".pt"):
+                tf.add(fp, arcname=fn)
+    gd.upload_file(bundle_p, args.drive_s3, "faz3_3_tts_media.tar.gz")
+    print(f"[DRIVE MEDYA OK] {args.drive_s3}/faz3_3_tts_media.tar.gz", flush=True)
 
 
 if __name__ == "__main__":
