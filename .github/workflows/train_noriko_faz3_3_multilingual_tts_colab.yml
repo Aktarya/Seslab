@@ -1,0 +1,234 @@
+name: Faz 3.3 — Cok Dilli (JA+TR) + 3 Durak + FlowDur TTS (Colab A100/L4)
+
+on:
+  workflow_dispatch:
+    inputs:
+      epochs:
+        description: "Egitim epoch sayisi (varsayilan: 75)"
+        required: false
+        default: "75"
+      batch_size:
+        description: "Batch boyutu (varsayilan: 24)"
+        required: false
+        default: "24"
+      max_train_min:
+        description: "Egitim ust suresi dk (varsayilan: 150)"
+        required: false
+        default: "150"
+      attach_timeout_sec:
+        description: "Tarayici Colab yakalama bekleme suresi (sn)"
+        required: false
+        default: "900"
+
+permissions:
+  contents: read
+
+concurrency:
+  group: noriko-faz3-3-multi-tts-colab
+  cancel-in-progress: false
+
+jobs:
+  train-noriko-faz3-3-multi-tts:
+    runs-on: ubuntu-latest
+    timeout-minutes: 240
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+
+      - name: 1. Colab Yakalayici (Tarayici A100/L4 Baglantisi)
+        id: attach
+        env:
+          COLAB_ADC_JSON: ${{ secrets.COLAB_ADC_JSON }}
+          GDRIVE_CLIENT_ID: ${{ secrets.GDRIVE_CLIENT_ID }}
+          GDRIVE_CLIENT_SECRET: ${{ secrets.GDRIVE_CLIENT_SECRET }}
+          GDRIVE_REFRESH_TOKEN: ${{ secrets.GDRIVE_REFRESH_TOKEN }}
+          ATTACH_TIMEOUT_SEC: ${{ github.event.inputs.attach_timeout_sec || '900' }}
+        run: |
+          set -euo pipefail
+          pip install -q google-colab-cli
+          mkdir -p "$HOME/.config/gcloud"
+          printf '%s' "$COLAB_ADC_JSON" > "$HOME/.config/gcloud/application_default_credentials.json"
+
+          python3 - << 'PY' > /tmp/gdrive_env.json
+          import json, os
+          print(json.dumps({
+              "GDRIVE_CLIENT_ID": os.environ["GDRIVE_CLIENT_ID"],
+              "GDRIVE_CLIENT_SECRET": os.environ["GDRIVE_CLIENT_SECRET"],
+              "GDRIVE_REFRESH_TOKEN": os.environ["GDRIVE_REFRESH_TOKEN"],
+          }))
+          PY
+
+          colab --auth=adc usage || true
+          echo "=== YAKALAYICI AKTIF: Tarayicidan A100 veya L4 Colab oturumu bekleniyor ==="
+
+          python3 - << 'PY' > /tmp/attached_session.txt
+          import json, os, subprocess, sys, time
+          max_sec = int(os.environ.get("ATTACH_TIMEOUT_SEC", "900"))
+          t0 = time.time()
+          while time.time() - t0 < max_sec:
+              out = subprocess.run(["colab", "--auth=adc", "list", "--json"], capture_output=True, text=True)
+              if out.returncode == 0 and out.stdout.strip():
+                  try:
+                      items = json.loads(out.stdout)
+                  except Exception:
+                      items = []
+                  for it in items:
+                      acc = str(it.get("accelerator", "")).upper()
+                      ep = it.get("endpoint") or it.get("name") or ""
+                      if ("A100" in acc or "L4" in acc) and ep:
+                          print(ep)
+                          sys.stderr.write(f"=== YAKALANDI! SECILEN GPU: {acc} | endpoint={ep} ===\n")
+                          sys.exit(0)
+              time.sleep(8)
+          raise SystemExit(f"HATA: {max_sec} sn icinde A100 veya L4 Colab oturumu bulunamadi!")
+          PY
+
+          SESSION="$(cat /tmp/attached_session.txt | tr -d '\r\n')"
+          echo "session=$SESSION" >> "$GITHUB_OUTPUT"
+
+      - name: 2. Faz 3.3 Cok Dilli (JA+TR) TTS Egitimi ve Uctan-Uca Demo
+        env:
+          SESSION: ${{ steps.attach.outputs.session }}
+          EPOCHS: ${{ github.event.inputs.epochs || '75' }}
+          BATCH_SIZE: ${{ github.event.inputs.batch_size || '24' }}
+          MAX_TRAIN_MIN: ${{ github.event.inputs.max_train_min || '150' }}
+        run: |
+          set -euo pipefail
+          mkdir -p /tmp/f33_out
+
+          colab --auth=adc cp -s "$SESSION" /tmp/gdrive_env.json :/content/gdrive_env.json
+          colab --auth=adc cp -s "$SESSION" scripts/gdrive_sync.py :/content/gdrive_sync.py
+          colab --auth=adc cp -s "$SESSION" scripts/train_flow_bigvgan.py :/content/train_flow_bigvgan.py
+          colab --auth=adc cp -s "$SESSION" scripts/train_noriko_step2_w3_400hz.py :/content/train_noriko_step2_w3_400hz.py
+          colab --auth=adc cp -s "$SESSION" scripts/train_noriko_step3_1_flow_v23.py :/content/train_noriko_step3_1_flow_v23.py
+          colab --auth=adc cp -s "$SESSION" scripts/build_noriko_ipa_transcripts.py :/content/build_noriko_ipa_transcripts.py
+          colab --auth=adc cp -s "$SESSION" scripts/train_noriko_step3_tts_motor.py :/content/train_noriko_step3_tts_motor.py
+          colab --auth=adc cp -s "$SESSION" scripts/train_noriko_faz3_3_multilingual_tts.py :/content/train_noriko_faz3_3_multilingual_tts.py
+          colab --auth=adc cp -s "$SESSION" results/noriko_w02_r2_classic_opt.speaker :/content/noriko_w02_r2_classic_opt.speaker
+
+          cat << 'PY' > /tmp/launch_f33.py
+          import json, os, subprocess, sys
+
+          with open("/content/gdrive_env.json") as f:
+              for k, v in json.load(f).items():
+                  os.environ[k] = v
+
+          def run(cmd):
+              print(">>>", cmd, flush=True)
+              subprocess.check_call(cmd, shell=True)
+
+          run("pip install -q google-api-python-client google-auth-oauthlib google-auth-httplib2 huggingface_hub pyopenjtalk vocaltractlab-cython librosa transformers accelerate scipy matplotlib")
+          if not os.path.isdir("/content/BigVGAN"):
+              run("git clone --depth 1 https://github.com/NVIDIA/BigVGAN.git /content/BigVGAN")
+
+          cmd = (
+              "python3 -u /content/train_noriko_faz3_3_multilingual_tts.py "
+              "--work-dir /content/f33_multi_tts "
+              "--out-dir /content/f33_multi_tts_out "
+              "--bigvgan-dir /content/BigVGAN "
+              "--speaker /content/noriko_w02_r2_classic_opt.speaker "
+              "--epochs __EPOCHS__ "
+              "--batch-size __BATCH_SIZE__ "
+              "--max-train-min __MAX_TRAIN_MIN__"
+          )
+          log_f = open("/content/f33_train.log", "w")
+          proc = subprocess.Popen(cmd, shell=True, stdout=log_f, stderr=subprocess.STDOUT, env=os.environ.copy())
+          with open("/content/f33.pid", "w") as pf:
+              pf.write(str(proc.pid))
+          print(f"BG_LAUNCHED PID={proc.pid}", flush=True)
+          PY
+
+          python3 - << 'PY'
+          s = open("/tmp/launch_f33.py").read()
+          s = (s.replace("__EPOCHS__", "${EPOCHS}")
+                .replace("__BATCH_SIZE__", "${BATCH_SIZE}")
+                .replace("__MAX_TRAIN_MIN__", "${MAX_TRAIN_MIN}"))
+          open("/tmp/launch_f33.py", "w").write(s)
+          PY
+
+          sed -i "s/\${EPOCHS}/${EPOCHS}/g; s/\${BATCH_SIZE}/${BATCH_SIZE}/g; s/\${MAX_TRAIN_MIN}/${MAX_TRAIN_MIN}/g" /tmp/launch_f33.py
+
+          cat << 'PY' > /tmp/poll_f33.py
+          import os, subprocess
+          pid = open("/content/f33.pid").read().strip() if os.path.isfile("/content/f33.pid") else ""
+          alive = False
+          if pid.isdigit():
+              r = subprocess.run(["ps", "-p", pid], capture_output=True)
+              alive = (r.returncode == 0)
+          log_p = "/content/f33_train.log"
+          lines = open(log_p, errors="replace").readlines() if os.path.isfile(log_p) else []
+          state_p = "/content/f33_poll_off.txt"
+          off = int(open(state_p).read().strip()) if os.path.isfile(state_p) else 0
+          for ln in lines[off:]:
+              print(ln, end="", flush=True)
+          with open(state_p, "w") as sf:
+              sf.write(str(len(lines)))
+          done = os.path.isfile("/content/f33_multi_tts_out/faz3_3_multilingual_tts_summary.json")
+          print(f"\n__POLL_STATUS__ alive={int(alive)} done={int(done)} lines={len(lines)}", flush=True)
+          PY
+
+          timeout -k 10 240 colab --auth=adc exec -s "$SESSION" --timeout 210 -f /tmp/launch_f33.py | tee /tmp/launch_out.txt
+          grep -q "BG_LAUNCHED PID=" /tmp/launch_out.txt
+
+          python3 - << 'PY'
+          import os, subprocess, sys, time
+          sess = os.environ["SESSION"]
+          fails = 0
+          while True:
+              time.sleep(35)
+              try:
+                  r = subprocess.run(
+                      ["timeout", "-k", "10", "120", "colab", "--auth=adc", "exec", "-s", sess, "--timeout", "90", "-f", "/tmp/poll_f33.py"],
+                      capture_output=True, text=True, timeout=135
+                  )
+                  out = r.stdout or ""
+              except Exception:
+                  out = ""
+              if "__POLL_STATUS__" not in out:
+                  fails += 1
+                  print(f"[POLL UYARI] yanit yok ({fails}/6)", flush=True)
+                  if fails >= 6:
+                      raise SystemExit("Colab poll baglantisi koptu!")
+                  continue
+              fails = 0
+              for ln in out.splitlines():
+                  if not ln.startswith("__POLL_STATUS__"):
+                      print(ln, flush=True)
+              if "done=1" in out:
+                  print("=== FAZ 3.3 EGITIM VE DEMO TAMAMLANDI ===", flush=True)
+                  break
+              if "alive=0" in out and "done=0" in out:
+                  raise SystemExit("HATA: Egitim sureci summary uretmeden durdu!")
+          PY
+
+          for f in \
+            faz3_3_multilingual_tts_summary.json \
+            faz3_3_multilingual_tts_grafik.png \
+            noriko_f33_ja_val_final.wav \
+            noriko_f33_ja_custom_final.wav \
+            noriko_f33_tr_native_final.wav \
+            noriko_f33_tr_story_final.wav; do
+            colab --auth=adc cp -s "$SESSION" ":/content/f33_multi_tts_out/$f" "/tmp/f33_out/$f"
+          done
+
+      - name: 3. Colab VM Kapat ve Kredi Bakiye Kontrolu
+        if: always()
+        env:
+          SESSION: ${{ steps.attach.outputs.session }}
+        run: |
+          if [ -n "${SESSION:-}" ]; then
+            colab --auth=adc stop -s "$SESSION" || true
+          fi
+          colab --auth=adc usage || true
+
+      - name: 4. Faz 3.3 ses, grafik ve ozet paketini Artifact olarak yukle
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: faz3-3-multilingual-tts-results
+          path: /tmp/f33_out/
+          retention-days: 14
+          if-no-files-found: warn
