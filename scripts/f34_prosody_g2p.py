@@ -51,20 +51,29 @@ _TR_PRE_STRESS_SUFFIXES = (
 )
 _TR_UNSTRESSED_WORDS = {"mi", "mı", "mu", "mü", "de", "da", "ki", "ve", "ile", "ya"}
 
+# OpenJTalk fonem -> Evrensel IPA eslemesi (JA)
+_JA_OJT_TO_IPA = {
+    "a": "a", "i": "i", "u": "ɯ", "e": "e", "o": "o",
+    "A": "a", "I": "i̥", "U": "ɯ̥", "E": "e", "O": "o",
+    "N": "ɴ", "cl": "Q",
+    "k": "k", "g": "ɡ", "s": "s", "z": "z", "t": "t", "d": "d",
+    "n": "n", "h": "h", "b": "b", "p": "p", "m": "m", "y": "j",
+    "r": "ɾ", "w": "w", "f": "ɸ", "v": "v",
+    "sh": "ʃ", "ch": "tʃ", "ts": "ts", "j": "dʒ",
+    "ky": "c", "gy": "ɟ", "ny": "ɲ", "hy": "ç",
+    "by": "bj", "py": "pj", "my": "mj", "ry": "ɾj",
+    "dy": "dʒ", "ty": "tʃ", "zy": "dʒ",
+}
+_JA_VOWEL_IPA = {"a", "i", "ɯ", "e", "o", "i̥", "ɯ̥"}
+
 
 def tr_lower(text: str) -> str:
     return (text or "").replace("I", "ı").replace("İ", "i").lower()
 
 
 def _tr_word_stress_vowel_idx(word: str) -> int:
-    """
-    Turkce bir kelimede hangi unlunun (0-tabanli unlu sirasi) birincil vurguyu
-    alacagini deterministik kurallarla belirler. -1 = vurgusuz enklitik kelime.
-    """
     w = re.sub(r"[^a-zçğıöşüâîû]", "", word)
-    if not w:
-        return -1
-    if w in _TR_UNSTRESSED_WORDS:
+    if not w or w in _TR_UNSTRESSED_WORDS:
         return -1
     v_positions = [i for i, ch in enumerate(w) if ch in _TR_VOWELS]
     n_v = len(v_positions)
@@ -72,27 +81,21 @@ def _tr_word_stress_vowel_idx(word: str) -> int:
         return -1
     if n_v == 1:
         return 0
-    # Vurguyu bir onceki heceye ceken ek kontrolu
     for suf in _TR_PRE_STRESS_SUFFIXES:
         if w.endswith(suf) and len(w) > len(suf) + 1:
             stem = w[: -len(suf)]
             stem_v = sum(1 for ch in stem if ch in _TR_VOWELS)
             if stem_v >= 1:
                 return stem_v - 1
-    # Varsayilan Turkce kurali: son hece vurgulu
     return n_v - 1
 
 
 def _tr_word_to_items(word: str, tone_id: int):
-    """
-    Tek bir Turkce kelimeyi (phoneme, word_end, is_long, accent, tone) listesine cevirir.
-    """
     w = re.sub(r"[^a-zçğıöşüâîû]", "", word)
     if not w:
         return []
 
     stress_v_idx = _tr_word_stress_vowel_idx(w)
-    # Kelime icindeki unlulerin ince/kalin uyumu (l/k/g secimi icin)
     has_front = any(ch in _TR_FRONT_VOWELS for ch in w)
 
     items = []
@@ -100,7 +103,6 @@ def _tr_word_to_items(word: str, tone_id: int):
     n = len(w)
     for i, ch in enumerate(w):
         if ch == "ğ":
-            # Yumusak g: onceki unluyu uzat (ayri token sisirme!)
             if items and items[-1][0] in _TR_IPA_VOWELS:
                 ph, we, _, acc, tn = items[-1]
                 items[-1] = [ph, we, 1, acc, tn]
@@ -109,7 +111,6 @@ def _tr_word_to_items(word: str, tone_id: int):
         if ch not in _TR_BASE_MAP:
             continue
 
-        # Ince/kalin unsuz ayrimi (l/ɫ, k/c, ɡ/ɟ)
         prev_ch = w[i - 1] if i > 0 else ""
         next_ch = w[i + 1] if i + 1 < n else ""
         local_front = (prev_ch in _TR_FRONT_VOWELS) or (next_ch in _TR_FRONT_VOWELS) or (
@@ -135,21 +136,19 @@ def _tr_word_to_items(word: str, tone_id: int):
         items.append([ph, 0, is_long, accent, tone_id])
 
     if items:
-        items[-1][1] = 1  # word_end = 1
+        items[-1][1] = 1
     return items
 
 
 def tr_text_to_f34_with_wb(text: str):
     """
-    Turkce metni [token, word_end, is_long, accent, tone] listesine (+ kelime siniri WB_MARK) cevirir.
+    Turkce metni [token, word_end, is_long, accent, tone] listesine (+ WB_MARK) cevirir.
     Tamamen Turkce kurallidir; Japonca G2P'ye hic ugramaz.
     """
     s = tr_lower(text or "").strip()
     if not s:
         return []
 
-    # Cumle/obek bazinda noktalama ile bolerek her obegin tonunu ata
-    # tone: 0=duz(.), 1=devam(,;:), 2=soru(?), 3=unlem(!)
     clauses = re.split(r"([,;:—–\.\?!…]+)", s)
     out = []
     i = 0
@@ -159,24 +158,18 @@ def tr_text_to_f34_with_wb(text: str):
         i += 2
 
         if "?" in punct:
-            tone_id = 2
-            pau_tok = "<sil>"
+            tone_id, pau_tok = 2, "<sil>"
         elif "!" in punct:
-            tone_id = 3
-            pau_tok = "<sil>"
+            tone_id, pau_tok = 3, "<sil>"
         elif any(c in punct for c in (".", "…")):
-            tone_id = 0
-            pau_tok = "<sil>"
+            tone_id, pau_tok = 0, "<sil>"
         elif punct:
-            tone_id = 1
-            pau_tok = "<sp>"
+            tone_id, pau_tok = 1, "<sp>"
         else:
-            tone_id = 0
-            pau_tok = None
+            tone_id, pau_tok = 0, None
 
         if chunk:
-            words = re.split(r"[\s''\"()\[\]«»]+", chunk)
-            words = [w for w in words if w]
+            words = [w for w in re.split(r"[\s''\"()\[\]«»]+", chunk) if w]
             for wi, w in enumerate(words):
                 w_items = _tr_word_to_items(w, tone_id)
                 if not w_items:
@@ -184,6 +177,127 @@ def tr_text_to_f34_with_wb(text: str):
                 out.extend(w_items)
                 if wi + 1 < len(words):
                     out.append([WB_MARK, 0, 0, 0, tone_id])
+
+        if pau_tok and out and out[-1][0] not in PAUSE_TOKENS:
+            if out[-1][0] == WB_MARK:
+                out[-1] = [pau_tok, 0, 0, 0, tone_id]
+            else:
+                out.append([pau_tok, 0, 0, 0, tone_id])
+
+    while out and out[0][0] == WB_MARK:
+        out.pop(0)
+    while out and out[-1][0] == WB_MARK:
+        out.pop()
+    return out
+
+
+def _ja_clause_ojt_items(chunk: str, tone_id: int):
+    """
+    Tek bir Japonca obegi pyopenjtalk full-context etiketlerinden:
+      - Evrensel IPA (devoiced I->i̥, U->ɯ̥, cl->Q, N->ɴ)
+      - accent: 0=L (dusuk), 1=H (yuksek), 2=ꜜ (pitch dusus cekirdegi)
+      - is_long: 1 (ardisik ayni unlu birlestirilir)
+      - word_end: 1 (aksan obegi sonu)
+    olarak cikarir.
+    """
+    import pyopenjtalk
+
+    labels = pyopenjtalk.extract_fullcontext(chunk)
+    raw_items = []
+    for lb in labels:
+        m_ph = re.search(r"-([^+]+)\+", lb)
+        if not m_ph:
+            continue
+        p3 = m_ph.group(1)
+        if p3 == "sil":
+            continue
+        if p3 == "pau":
+            if raw_items and raw_items[-1][0] not in PAUSE_TOKENS:
+                raw_items[-1][1] = 1
+                raw_items.append(["<sp>", 0, 0, 0, tone_id])
+            continue
+
+        ipa = _JA_OJT_TO_IPA.get(p3)
+        if not ipa:
+            continue
+
+        # Pitch accent (A:a1+a2+a3)
+        acc = 0
+        is_phrase_end = 0
+        m_a = re.search(r"/A:(-?\d+|xx)\+(\d+|xx)\+(\d+|xx)/", lb)
+        if m_a and m_a.group(1) != "xx" and m_a.group(2) != "xx" and m_a.group(3) != "xx":
+            a1 = int(m_a.group(1))
+            a2 = int(m_a.group(2))
+            a3 = int(m_a.group(3))
+            if a1 == 0:
+                acc = 2  # Pitch-accent dusus cekirdegi (ꜜ)
+            elif a1 < 0 and a2 > 1:
+                acc = 1  # Yuksek perde (H)
+            if a3 == 1:
+                is_phrase_end = 1
+
+        # Ardisik ayni unlu -> onceki unluyu is_long=1 yap (sozlugu sisirmeden uzun unlu!)
+        if raw_items and ipa in _JA_VOWEL_IPA and raw_items[-1][0] == ipa and raw_items[-1][2] == 0:
+            raw_items[-1][2] = 1
+            if acc > raw_items[-1][3]:
+                raw_items[-1][3] = acc
+            if is_phrase_end:
+                raw_items[-1][1] = 1
+            continue
+
+        raw_items.append([ipa, 0, 0, acc, tone_id])
+        # Aksan obegi sonundaki son foneme word_end=1 + <wb> isareti
+        if is_phrase_end and ipa in (_JA_VOWEL_IPA | {"ɴ"}):
+            raw_items[-1][1] = 1
+            raw_items.append([WB_MARK, 0, 0, 0, tone_id])
+
+    # Sondaki fazla <wb> temizle ve son gercek foneme word_end=1 ver
+    while raw_items and raw_items[-1][0] == WB_MARK:
+        raw_items.pop()
+    for k in range(len(raw_items) - 1, -1, -1):
+        if raw_items[k][0] not in PAUSE_TOKENS and raw_items[k][0] != WB_MARK:
+            raw_items[k][1] = 1
+            break
+    return raw_items
+
+
+def ja_text_to_f34_with_wb(text: str, fallback_ipa=None):
+    """
+    Japonca metni pyopenjtalk pitch-accent + 4 bayrakli [token, word_end, is_long, accent, tone]
+    listesine cevirir. Tamamen Japonca hattidir.
+    """
+    s = (text or "").strip()
+    if not s:
+        if fallback_ipa:
+            return [[t, 0, 0, 0, 0] for t in fallback_ipa]
+        return []
+
+    clauses = re.split(r"([、,。\.？！?!…]+)", s)
+    out = []
+    i = 0
+    while i < len(clauses):
+        chunk = clauses[i].strip()
+        punct = clauses[i + 1].strip() if i + 1 < len(clauses) else ""
+        i += 2
+
+        if any(c in punct for c in ("?", "？")):
+            tone_id, pau_tok = 2, "<sil>"
+        elif any(c in punct for c in ("!", "！")):
+            tone_id, pau_tok = 3, "<sil>"
+        elif any(c in punct for c in ("。", ".", "…")):
+            tone_id, pau_tok = 0, "<sil>"
+        elif punct:
+            tone_id, pau_tok = 1, "<sp>"
+        else:
+            tone_id, pau_tok = 0, None
+
+        if chunk:
+            try:
+                c_items = _ja_clause_ojt_items(chunk, tone_id)
+                out.extend(c_items)
+            except Exception:
+                if fallback_ipa:
+                    out.extend([[t, 0, 0, 0, tone_id] for t in fallback_ipa])
 
         if pau_tok and out and out[-1][0] not in PAUSE_TOKENS:
             if out[-1][0] == WB_MARK:
@@ -208,11 +322,10 @@ def inject_pauses_and_measure_rate_f34(
     24 kHz gercek ses dalgasindan:
       1) <sp>, <sil>, <breath> akustik duraklarini tespit edip 4 bayrakla hizali sekilde yerlestirir.
       2) Gercek konusma hizini (speaking_rate = aktif_fonem / aktif_konusma_suresi_sn) olcer.
-      3) motor100 verildiyse cumle sonu gercek F0 egimini olcup tone bayragini dogrular.
-    Donus: (ipa_list, word_end_arr, is_long_arr, accent_arr, tone_arr, speaking_rate, stats_dict)
+      3) motor100 verildiyse cumle sonu gercek F0 egimini olcer.
     """
     if not items_wb:
-        return [], np.zeros(0, np.int8), np.zeros(0, np.int8), np.zeros(0, np.int8), np.zeros(0, np.int8), 11.0, {}
+        return [], np.zeros(0, np.int8), np.zeros(0, np.int8), np.zeros(0, np.int8), np.zeros(0, np.int8), 14.0, {}
 
     hop = int(round(sr / SR_MOTOR_TTS))  # 240 ornek = 10 ms
     n_fr = len(wav24) // hop
@@ -340,7 +453,6 @@ def inject_pauses_and_measure_rate_f34(
     else:
         final_items.append([trail_tok, 0, 0, 0, last_tn])
 
-    # Gercek cumle sonu F0 egimi olcumu (motor100[0] = F0 Hz, motor100[1] = pr)
     f0_end_slope_hz = 0.0
     if motor100 is not None and motor100.shape[1] >= 35:
         end_idx = min(motor100.shape[1], max(30, speech_end))
@@ -372,9 +484,20 @@ def inject_pauses_and_measure_rate_f34(
     )
 
 
-if __name__ == "__main__":
-    sample = "Bugün hava güzel mi? Dağlardan soğuk rüzgâr geliyor, dikkat et!"
-    res = tr_text_to_f34_with_wb(sample)
-    print(f"Metin: {sample}")
-    for idx, it in enumerate(res):
-        print(f"  {idx:02d}: ph={it[0]:<8s} we={it[1]} long={it[2]} acc={it[3]} tone={it[4]}")
+def f34_items_to_arrays(items_wb: list, lead_tok: str = "<sil>", trail_tok: str = "<sil>"):
+    """Cikarim (metin -> 4 bayrakli dizi) icin <wb> temizler ve bas/son durak ekler."""
+    clean = [it for it in items_wb if it[0] != WB_MARK]
+    first_tn = clean[0][4] if clean else 0
+    last_tn = clean[-1][4] if clean else 0
+    full = [[lead_tok, 0, 0, 0, first_tn]] + clean
+    if full[-1][0] in PAUSE_TOKENS:
+        full[-1][0] = trail_tok
+    else:
+        full.append([trail_tok, 0, 0, 0, last_tn])
+    return (
+        [it[0] for it in full],
+        np.array([it[1] for it in full], dtype=np.int64),
+        np.array([it[2] for it in full], dtype=np.int64),
+        np.array([it[3] for it in full], dtype=np.int64),
+        np.array([it[4] for it in full], dtype=np.int64),
+    )
