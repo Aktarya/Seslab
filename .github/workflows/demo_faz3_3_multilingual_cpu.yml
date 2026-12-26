@@ -1,0 +1,29 @@
+name: Faz 3.3 Demo — Cok Dilli TTS Ses Uretimi (Ucretsiz CPU, 0 CU)
+
+on:
+  workflow_dispatch:
+
+jobs:
+  demo-faz3-3-cpu:
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+
+      - name: Kurulum ve Faz 3.3 Uctan-Uca TTS Demo (Drive Ciktisi)
+        env:
+          GDRIVE_CLIENT_ID: ${{ secrets.GDRIVE_CLIENT_ID }}
+          GDRIVE_CLIENT_SECRET: ${{ secrets.GDRIVE_CLIENT_SECRET }}
+          GDRIVE_REFRESH_TOKEN: ${{ secrets.GDRIVE_REFRESH_TOKEN }}
+        run: |
+          git clone --depth 1 https://github.com/NVIDIA/BigVGAN.git BigVGAN
+          pip install -q --extra-index-url https://download.pytorch.org/whl/cpu torch
+          pip install -q vocaltractlab-cython transformers huggingface_hub soundfile librosa scipy matplotlib google-auth google-api-python-client
+          pip install -q pyopenjtalk-prebuilt || pip install -q pyopenjtalk
+          python3 -u scripts/demo_faz3_3_multilingual_cpu.py \
+            --speaker results/noriko_w02_r2_classic_opt.speaker \
+            --bigvgan-dir BigVGAN \
+            --out-dir out_f33_cpu
