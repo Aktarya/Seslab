@@ -670,7 +670,7 @@ def main():
     parser.add_argument("--lr", type=float, default=3e-4)
     parser.add_argument("--max-train-min", type=float, default=150.0)
     parser.add_argument("--backup-every-ep", type=int, default=20)
-    parser.add_argument("--tr-oversample", type=int, default=2)
+    parser.add_argument("--tr-oversample", type=int, default=8)
     args = parser.parse_args()
 
     os.makedirs(args.work_dir, exist_ok=True)
@@ -714,11 +714,11 @@ def main():
     ja_dropped = 0
     breath_cnt_ja = 0
 
-    for sh in [f"noriko_r2_train_{i:02d}.tar.gz" for i in range(14)] + ["noriko_r2_val.tar.gz"]:
+    for sh in [f"noriko_init_vtl_shard_{i:03d}.tar" for i in range(14)] + ["noriko_init_vtl_val.tar"]:
         is_val = ("val" in sh)
         tp = os.path.join(tar_dir, sh)
         gd.download_file(args.drive_src, sh, tp)
-        with tarfile.open(tp, "r:gz") as tf:
+        with tarfile.open(tp, "r") as tf:
             for mem in tf.getmembers():
                 if not mem.name.endswith(".npz"):
                     continue
@@ -728,14 +728,14 @@ def main():
                     continue
                 raw = tf.extractfile(mem).read()
                 d = np.load(io.BytesIO(raw))
-                mp = d["motor_params"].astype(np.float32)  # [T_400, 30]
-                wav24 = d["real_int16"].astype(np.float32) / 32768.0
+                mp = d["motor30"].astype(np.float32)  # [T_400, 30]
+                wav24 = d["real_wav"].astype(np.float32) / 32768.0
                 dur_s = mp.shape[0] / SR_VTL_DEFAULT
-                if dur_s < 0.6 or dur_s > 14.5:
+                if dur_s < 0.6 or dur_s > 18.0:
                     continue
 
                 # Noktalama + gercek akustik <sp>/<sil>/<breath>
-                txt = rec.get("text", "")
+                txt = rec.get("ja_text", "") or rec.get("text", "")
                 ipa_wb = ja_to_ipa_with_wb(txt) if txt else list(rec["ipa"])
                 ipa_full = inject_acoustic_pauses_and_breaths(wav24, ipa_wb, sr=SR)
 
