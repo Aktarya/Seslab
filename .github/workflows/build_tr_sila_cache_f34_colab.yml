@@ -1,0 +1,288 @@
+name: Faz 3.4 Adim 1 — Sila 5h Temiz Turkce Onbellek (Colab L4/A100/T4)
+
+on:
+  workflow_dispatch:
+    inputs:
+      target_hours:
+        description: "Hedef temiz Turkce kadin sure (saat, varsayilan: 5.0)"
+        required: false
+        default: "5.0"
+      min_snr:
+        description: "Minimum SNR esigi dB (varsayilan: 44.0)"
+        required: false
+        default: "44.0"
+      attach_wait_min:
+        description: "Tarayici Colab yakalama bekleme suresi (dk)"
+        required: false
+        default: "15"
+
+permissions:
+  contents: read
+
+concurrency:
+  group: seslab-faz3-4-sila-cache-colab
+  cancel-in-progress: false
+
+jobs:
+  build-sila-5h-cache:
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    env:
+      SESSION: seslab-f34-sila-cache
+      GOOGLE_APPLICATION_CREDENTIALS: /tmp/colab_adc.json
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+
+      - name: 1. Colab Yakalayici (Tarayici A100/L4/T4 Baglantisi)
+        env:
+          COLAB_REFRESH_TOKEN: ${{ secrets.COLAB_REFRESH_TOKEN }}
+          GDRIVE_CLIENT_ID: ${{ secrets.GDRIVE_CLIENT_ID }}
+          GDRIVE_CLIENT_SECRET: ${{ secrets.GDRIVE_CLIENT_SECRET }}
+          GDRIVE_REFRESH_TOKEN: ${{ secrets.GDRIVE_REFRESH_TOKEN }}
+          ATTACH_WAIT_MIN: ${{ github.event.inputs.attach_wait_min || '15' }}
+        run: |
+          pip install -q google-colab-cli
+          mkdir -p /tmp/f34_in
+
+          python3 - << 'PYEOF'
+          import json, os
+          creds = {
+              "GDRIVE_CLIENT_ID": os.environ["GDRIVE_CLIENT_ID"],
+              "GDRIVE_CLIENT_SECRET": os.environ["GDRIVE_CLIENT_SECRET"],
+              "GDRIVE_REFRESH_TOKEN": os.environ["GDRIVE_REFRESH_TOKEN"],
+          }
+          with open("/tmp/f34_in/gd_creds.json", "w") as f:
+              json.dump(creds, f)
+          os.chmod("/tmp/f34_in/gd_creds.json", 0o600)
+
+          adc = {
+              "type": "authorized_user",
+              "client_id": "764086051850-6qr4p6gpi6hn506pt8ejuq83di341hur.apps.googleusercontent.com",
+              "client_secret": "d-FL95Q19q7MQmFpd7hHD0Ty",
+              "refresh_token": os.environ["COLAB_REFRESH_TOKEN"].strip(),
+          }
+          with open("/tmp/colab_adc.json", "w") as f:
+              json.dump(adc, f)
+          os.chmod("/tmp/colab_adc.json", 0o600)
+          PYEOF
+
+          echo "=== BASLANGIC KREDI DURUMU ==="
+          colab --auth=adc usage || true
+
+          echo "=== YAKALAYICI AKTIF: Tarayicidan A100, L4 veya T4 Colab oturumu bekleniyor ==="
+          SESSION_ENV="$SESSION" WAIT_MIN="$ATTACH_WAIT_MIN" python3 - << 'ATTACHEOF'
+          import os, time
+          from colab_cli.common import State, _apply_proxy_info
+          from colab_cli.auth import AuthProvider
+          from colab_cli.state import SessionState
+
+          sess_name = os.environ["SESSION_ENV"]
+          max_sec = int(float(os.environ.get("WAIT_MIN", "15")) * 60)
+          st = State()
+          st.auth_provider = AuthProvider.ADC
+
+          t0 = time.time()
+          last_log = -999.0
+          while time.time() - t0 < max_sec:
+              try:
+                  assignments = st.client.list_assignments()
+              except Exception as e:
+                  print(f"[YAKALAYICI UYARI] list_assignments gecici hata: {e}", flush=True)
+                  time.sleep(5)
+                  continue
+
+              for a in assignments:
+                  acc = str(getattr(a.accelerator, "value", a.accelerator)).upper()
+                  if any(g in acc for g in ("A100", "L4", "T4")):
+                      ss = SessionState(
+                          name=sess_name,
+                          token=a.runtime_proxy_info.token,
+                          url=a.runtime_proxy_info.url,
+                          endpoint=a.endpoint,
+                          variant=str(getattr(a.variant, "value", a.variant)),
+                          accelerator=acc,
+                          machine_shape=str(getattr(a.machine_shape, "value", a.machine_shape)),
+                      )
+                      _apply_proxy_info(ss, a.runtime_proxy_info)
+                      st.store.add(ss)
+                      print(f"=== YAKALANDI! SECILEN GPU: {acc} | endpoint={a.endpoint} ===", flush=True)
+                      raise SystemExit(0)
+
+              el = time.time() - t0
+              if el - last_log >= 30.0:
+                  accs = [str(getattr(a.accelerator, "value", a.accelerator)) for a in assignments]
+                  print(f"  Bekleniyor ({int(el)}/{max_sec} sn) | Su an gorunen oturumlar: {accs}", flush=True)
+                  last_log = el
+              time.sleep(5)
+
+          raise SystemExit(f"HATA: {max_sec} sn icinde A100/L4/T4 Colab oturumu bulunamadi!")
+          ATTACHEOF
+
+          sleep 5
+          for ATT in 1 2 3; do
+            if colab --auth=adc upload -s "$SESSION" /tmp/f34_in/gd_creds.json /content/gd_creds.json; then
+              exit 0
+            fi
+            sleep 5
+          done
+          echo "HATA: gd_creds.json yuklenemedi!"
+          exit 1
+
+      - name: 2. Sila 5 Saatlik Temiz Onbellek Cikarimi (W3 + 4 Bayrak + Hiz)
+        env:
+          GITHUB_REPOSITORY: ${{ github.repository }}
+          TARGET_HOURS: ${{ github.event.inputs.target_hours || '5.0' }}
+          MIN_SNR: ${{ github.event.inputs.min_snr || '44.0' }}
+        run: |
+          cat << PYEOF > /tmp/launch_sila.py
+          import os, subprocess, textwrap
+
+          runner = r'''#!/usr/bin/env python3
+          import json, os, subprocess, sys, time, traceback
+
+          t0 = time.time()
+          def run(cmd):
+              print(">>>", cmd, flush=True)
+              p = subprocess.Popen(cmd, shell=True, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, bufsize=1)
+              for line in p.stdout:
+                  sys.stdout.write(line)
+                  sys.stdout.flush()
+              rc = p.wait()
+              if rc != 0:
+                  raise RuntimeError(f"Hata ({rc}): {cmd}")
+
+          try:
+              os.chdir("/content")
+              with open("/content/gd_creds.json") as cf:
+                  for k, v in json.load(cf).items():
+                      os.environ[k] = v
+
+              run("rm -rf /content/Seslab /content/f34_sila_cache")
+              run("git clone --depth 1 https://github.com/__REPO__.git /content/Seslab")
+              run("pip install -q datasets huggingface_hub soundfile librosa scipy matplotlib google-auth google-api-python-client")
+
+              run(
+                  "python3 -u /content/Seslab/scripts/build_tr_sila_cache_f34.py "
+                  "--work-dir /content/f34_sila_cache "
+                  "--target-hours __TARGET_HOURS__ "
+                  "--min-snr __MIN_SNR__"
+              )
+
+              if os.path.isfile("/content/gd_creds.json"):
+                  os.remove("/content/gd_creds.json")
+              print(f"COLAB_TOPLAM_SURE_SN: {time.time() - t0:.1f}", flush=True)
+              with open("/content/DONE_OK", "w") as df:
+                  df.write("OK\n")
+          except Exception as e:
+              traceback.print_exc()
+              with open("/content/DONE_ERR", "w") as df:
+                  df.write(str(e) + "\n")
+              sys.exit(1)
+          '''
+
+          runner = (
+              runner.replace("__REPO__", "${GITHUB_REPOSITORY}")
+                    .replace("__TARGET_HOURS__", "${TARGET_HOURS}")
+                    .replace("__MIN_SNR__", "${MIN_SNR}")
+          )
+          with open("/content/bg_runner.py", "w") as f:
+              f.write(textwrap.dedent(runner).lstrip("\n"))
+          for p in ("/content/DONE_OK", "/content/DONE_ERR", "/content/job.log"):
+              if os.path.exists(p):
+                  os.remove(p)
+          proc = subprocess.Popen(
+              ["nohup", "python3", "-u", "/content/bg_runner.py"],
+              stdout=open("/content/job.log", "w"),
+              stderr=subprocess.STDOUT,
+              start_new_session=True,
+          )
+          with open("/content/job.pid", "w") as pf:
+              pf.write(str(proc.pid))
+          print(f"BG_LAUNCHED PID={proc.pid}", flush=True)
+          PYEOF
+
+          LAUNCH_OK=0
+          for ATT in 1 2 3; do
+            if timeout -k 10 90 colab --auth=adc exec -s "$SESSION" --timeout 60 -f /tmp/launch_sila.py | tee /tmp/launch_out.txt && grep -q "BG_LAUNCHED PID=" /tmp/launch_out.txt; then
+              LAUNCH_OK=1
+              break
+            fi
+            sleep 5
+          done
+          if [ "$LAUNCH_OK" -ne 1 ]; then
+            echo "HATA: Arka plan isi baslatilamadi!"
+            exit 1
+          fi
+
+          SESSION_ENV="$SESSION" python3 - << 'WATCHEOF'
+          import os, subprocess, sys, time
+          sess = os.environ["SESSION_ENV"]
+          seen_bytes = 0
+          consec_err = 0
+          while True:
+              time.sleep(30)
+              poll_code = (
+                  f"import os; "
+                  f"p='/content/job.log'; sz=os.path.getsize(p) if os.path.exists(p) else 0; "
+                  f"data=open(p,'rb').read()[{seen_bytes}:] if sz>{seen_bytes} else b''; "
+                  f"st='OK' if os.path.exists('/content/DONE_OK') else ('ERR' if os.path.exists('/content/DONE_ERR') else 'RUN'); "
+                  f"pid=int(open('/content/job.pid').read().strip()) if os.path.exists('/content/job.pid') else -1; "
+                  f"alive=os.path.exists(f'/proc/{{pid}}') if pid>0 else False; "
+                  f"print(f'__META__ {{sz}} {{st}} {{alive}}', flush=True); "
+                  f"print(data.decode('utf-8','replace'), end='', flush=True)"
+              )
+              with open("/tmp/poll_sila.py", "w") as _pf:
+                  _pf.write(poll_code + "\n")
+              try:
+                  r = subprocess.run(
+                      ["timeout", "-k", "10", "120", "colab", "--auth=adc", "exec", "-s", sess, "--timeout", "90", "-f", "/tmp/poll_sila.py"],
+                      capture_output=True, text=True, timeout=135
+                  )
+              except subprocess.TimeoutExpired:
+                  class _FakeR:
+                      returncode = 124
+                      stdout = ""
+                      stderr = "poll timeout"
+                  r = _FakeR()
+              if r.returncode != 0:
+                  consec_err += 1
+                  print(f"[POLL UYARI {consec_err}/5] gecici baglanti hatasi...", flush=True)
+                  if consec_err >= 5:
+                      sys.exit(1)
+                  continue
+              consec_err = 0
+              lines = r.stdout.splitlines(True)
+              st, alive = "RUN", "True"
+              out_lines = []
+              for ln in lines:
+                  if ln.startswith("__META__ "):
+                      parts = ln.strip().split()
+                      if len(parts) >= 4:
+                          seen_bytes = int(parts[1])
+                          st = parts[2]
+                          alive = parts[3]
+                  else:
+                      out_lines.append(ln)
+              if out_lines:
+                  sys.stdout.write("".join(out_lines))
+                  sys.stdout.flush()
+              if st == "OK":
+                  print("=== SILA 5H ONBELLEK BASARIYLA TAMAMLANDI ===", flush=True)
+                  break
+              if st == "ERR" or alive == "False":
+                  print(f"=== SILA 5H ONBELLEK HATALI BITTI (st={st}, alive={alive}) ===", flush=True)
+                  sys.exit(1)
+          WATCHEOF
+
+      - name: 3. Colab VM Kapat ve Kredi Bakiye Kontrolu
+        if: always()
+        run: |
+          if [ -f /tmp/colab_adc.json ]; then
+            echo "=== COLAB VM KAPATILIYOR ==="
+            colab --auth=adc stop -s "$SESSION" || true
+            echo "=== BITIS KREDI DURUMU ==="
+            colab --auth=adc usage || true
+          fi
