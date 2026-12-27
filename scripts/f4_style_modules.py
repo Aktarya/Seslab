@@ -39,8 +39,17 @@ def resolve_vtl_param_indices(vtl_mod=None) -> Dict[str, int]:
         try:
             g_info = vtl_mod.get_param_info("glottis")
             t_info = vtl_mod.get_param_info("tract")
-            g_names = list(g_info[0]) if isinstance(g_info, (tuple, list)) else list(g_info.keys())
-            t_names = list(t_info[0]) if isinstance(t_info, (tuple, list)) else list(t_info.keys())
+            def _extract_names(info):
+                if isinstance(info, dict):
+                    return list(info.keys())
+                if isinstance(info, (list, tuple)) and info:
+                    if isinstance(info[0], dict):
+                        return [str(p.get("name", "")) for p in info]
+                    if isinstance(info[0], (list, tuple)):
+                        return [str(x) for x in info[0]]
+                return [str(x) for x in info]
+            g_names = _extract_names(g_info)
+            t_names = _extract_names(t_info)
             for i, nm in enumerate(g_names):
                 idx_map[f"G:{nm.upper()}"] = i
                 idx_map[nm.upper()] = i
