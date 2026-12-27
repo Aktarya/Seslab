@@ -68,7 +68,6 @@ def main():
 
     # VTL parametre indekslerini dinamik cozumle
     import vocaltractlab_cython as vtl
-    vtl.initialize(args.speaker)
     pidx = resolve_vtl_param_indices(vtl)
     print(f"VTL Param Indeksleri: {pidx}", flush=True)
 
