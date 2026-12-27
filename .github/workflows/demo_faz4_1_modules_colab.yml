@@ -1,0 +1,121 @@
+name: Faz 4.1 — Stil & Duygu Modulleri Demo (Direkt Colab CLI T4)
+
+on:
+  workflow_dispatch: {}
+
+permissions:
+  contents: read
+
+concurrency:
+  group: seslab-faz4-1-modules-demo
+  cancel-in-progress: false
+
+jobs:
+  demo-faz4-1-modules:
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+    env:
+      SESSION: seslab-faz4-1-modules
+      GOOGLE_APPLICATION_CREDENTIALS: /tmp/colab_adc.json
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+
+      - name: 1. Direkt Colab CLI T4 Baslat ve Faz 4.1 Demo Calistir
+        env:
+          COLAB_REFRESH_TOKEN: ${{ secrets.COLAB_REFRESH_TOKEN }}
+          GITHUB_REPOSITORY: ${{ github.repository }}
+          GDRIVE_CLIENT_ID: ${{ secrets.GDRIVE_CLIENT_ID }}
+          GDRIVE_CLIENT_SECRET: ${{ secrets.GDRIVE_CLIENT_SECRET }}
+          GDRIVE_REFRESH_TOKEN: ${{ secrets.GDRIVE_REFRESH_TOKEN }}
+        run: |
+          pip install -q google-colab-cli
+          mkdir -p /tmp/f41_in
+
+          python3 - << 'PYEOF'
+          import json, os
+          creds = {
+              "GDRIVE_CLIENT_ID": os.environ["GDRIVE_CLIENT_ID"],
+              "GDRIVE_CLIENT_SECRET": os.environ["GDRIVE_CLIENT_SECRET"],
+              "GDRIVE_REFRESH_TOKEN": os.environ["GDRIVE_REFRESH_TOKEN"],
+          }
+          with open("/tmp/f41_in/gd_creds.json", "w") as f:
+              json.dump(creds, f)
+          os.chmod("/tmp/f41_in/gd_creds.json", 0o600)
+
+          adc = {
+              "type": "authorized_user",
+              "client_id": "764086051850-6qr4p6gpi6hn506pt8ejuq83di341hur.apps.googleusercontent.com",
+              "client_secret": "d-FL95Q19q7MQmFpd7hHD0Ty",
+              "refresh_token": os.environ["COLAB_REFRESH_TOKEN"].strip(),
+          }
+          with open("/tmp/colab_adc.json", "w") as f:
+              json.dump(adc, f)
+          os.chmod("/tmp/colab_adc.json", 0o600)
+          PYEOF
+
+          echo "=== BASLANGIC KREDI DURUMU ==="
+          colab --auth=adc usage || true
+
+          echo "=== DIREKT COLAB CLI T4 ACILIYOR ==="
+          colab --auth=adc new -s "$SESSION" --gpu T4
+
+          sleep 5
+          for ATT in 1 2 3; do
+            if colab --auth=adc upload -s "$SESSION" /tmp/f41_in/gd_creds.json /content/gd_creds.json; then
+              break
+            fi
+            sleep 5
+          done
+
+          cat << PYEOF > /tmp/run_f41_colab.py
+          import json, os, subprocess, sys, time
+
+          t0 = time.time()
+          def run(cmd):
+              print(">>>", cmd, flush=True)
+              p = subprocess.Popen(cmd, shell=True, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, bufsize=1)
+              for line in p.stdout:
+                  sys.stdout.write(line)
+                  sys.stdout.flush()
+              rc = p.wait()
+              if rc != 0:
+                  raise RuntimeError(f"Hata ({rc}): {cmd}")
+
+          os.chdir("/content")
+          with open("/content/gd_creds.json") as cf:
+              for k, v in json.load(cf).items():
+                  os.environ[k] = v
+
+          run("rm -rf /content/Seslab /content/BigVGAN /content/f41_demo /content/f41_demo_out")
+          run("git clone --depth 1 https://github.com/${GITHUB_REPOSITORY}.git /content/Seslab")
+          run("git clone --depth 1 https://github.com/NVIDIA/BigVGAN.git /content/BigVGAN")
+          run("pip install -q vocaltractlab-cython transformers huggingface_hub soundfile librosa scipy matplotlib google-auth google-api-python-client")
+          run("pip install -q pyopenjtalk-prebuilt || pip install -q pyopenjtalk")
+
+          run(
+              "python3 -u /content/Seslab/scripts/demo_faz4_1_modules.py "
+              "--work-dir /content/f41_demo "
+              "--out-dir /content/f41_demo_out "
+              "--bigvgan-dir /content/BigVGAN "
+              "--speaker /content/Seslab/results/noriko_w02_r2_classic_opt.speaker"
+          )
+
+          if os.path.isfile("/content/gd_creds.json"):
+              os.remove("/content/gd_creds.json")
+          print(f"COLAB_TOPLAM_SURE_SN: {time.time() - t0:.1f}", flush=True)
+          PYEOF
+
+          colab --auth=adc exec -s "$SESSION" --timeout 1800 -f /tmp/run_f41_colab.py
+
+      - name: 2. Colab VM Kapat ve Kredi Bakiye Kontrolu
+        if: always()
+        run: |
+          if [ -f /tmp/colab_adc.json ]; then
+            echo "=== COLAB VM KAPATILIYOR ==="
+            colab --auth=adc stop -s "$SESSION" || true
+            echo "=== BITIS KREDI DURUMU ==="
+            colab --auth=adc usage || true
+          fi
