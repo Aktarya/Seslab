@@ -161,14 +161,15 @@ def main():
     del ck_flow
 
     ck_tts = torch.load(f34_p, map_location=device, weights_only=False)
-    tok2id = ck_tts["tok2id"]
+    vocab = ck_tts["vocab"]
+    tok2id = {t: i for i, t in enumerate(vocab)}
     unk_id = tok2id.get("<unk>", 1)
     m_mean = np.asarray(ck_tts["m_mean"], dtype=np.float32)
     m_std = np.asarray(ck_tts["m_std"], dtype=np.float32)
     m_lo = np.asarray(ck_tts["m_lo"], dtype=np.float32)
     m_hi = np.asarray(ck_tts["m_hi"], dtype=np.float32)
-    tts = Faz34MultilingualMotorTTS(vocab_size=len(tok2id)).to(device).eval()
-    tts.load_state_dict(ck_tts["model"])
+    tts = Faz34MultilingualMotorTTS(vocab_size=len(vocab), n_langs=2, n_spks=2).to(device).eval()
+    tts.load_state_dict({k: v.to(device) for k, v in ck_tts["model_ema"].items()})
     del ck_tts
 
     def motor400_to_vtl_and_restored(m400: np.ndarray, tag: str):
