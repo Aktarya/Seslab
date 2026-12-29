@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """
 Faz 5.6 — Seslab-VTL v0.6 Cila Testi:
-  1) VF Seviye 2 Yumusak Mukoza Carpismasi (G0 eski sert duvar vs G1 yumusak hırıltı vs G2 hafif rasp)
+  1) VF Seviye 2 Yumusak Mukoza Carpismasi (G0 eski sert duvar vs G1 yumusak hirilti vs G2 hafif rasp)
   2) 4 Yonlu Agiz vs Burun Nefesi (Alis + Veris, gercek acik glottisli nefes verme + burun deligi turbulansi)
   3) Normal konusma regresyon kontrolu (N1: 80/38 + VF L2 soft open + transvelar v2 auto-scale + nasal turb)
 """
@@ -21,24 +21,45 @@ import matplotlib
 matplotlib.use("Agg")
 import matplotlib.pyplot as plt
 import numpy as np
-import soundfile as sf
 import torch
 from scipy.signal import resample_poly, welch
 
-SR = 24000
-SR_VTL_DEFAULT = 400.0
+SCRIPT_DIR = os.path.dirname(os.path.abspath(__file__))
+if SCRIPT_DIR not in sys.path:
+    sys.path.insert(0, SCRIPT_DIR)
+
+from gdrive_sync import GDriveClient
+from train_flow_bigvgan import SR, load_bigvgan_v2, write_wav_24k
+from train_noriko_step3_1_flow_v23 import (
+    SR_VTL_DEFAULT,
+    compute_buzz93_db,
+    char_error_rate,
+    synth_vtl_400hz,
+)
+from train_noriko_step3_tts_motor import align_rms
+
+BANDS = [
+    ("0-300Hz", 0.0, 300.0),
+    ("0.3-1kHz", 300.0, 1000.0),
+    ("1-4kHz", 1000.0, 4000.0),
+    ("4-8kHz", 4000.0, 8000.0),
+    ("8-12kHz", 8000.0, 12000.0),
+]
 
 BASE_V06_ENV = {
-    "SESLAB_EPS": "0.0025",
-    "SESLAB_FRIC_GAIN": "1.0e-6",
-    "SESLAB_FRIC_CUTOFF": "9000",
+    "SESLAB_MUCOSAL_EPS": "0.0025",
     "SESLAB_THETA": "0.502",
-    "SESLAB_INNER_LEN": "1",
+    "SESLAB_NOISE_CUTOFF": "1200.0",
+    "SESLAB_INNER_LEN": "0",
     "SESLAB_TRANSVELAR": "2",
     "SESLAB_TV_AREA": "2.5",
     "SESLAB_TV_MASS": "0.8",
     "SESLAB_TV_F0": "75.0",
     "SESLAB_TV_DAMP": "0.75",
+    "SESLAB_FRIC_CUTOFF": "9000.0",
+    "SESLAB_FRIC_GAIN": "1.45e-6",
+    "SESLAB_BIDIR_BREATH": "1",
+    "SESLAB_NASAL_TURB": "1",
     "SESLAB_VF_LEVEL": "2",
     "SESLAB_VF_COLL_MODE": "1",
     "SESLAB_VF_GAP": "1.0",
@@ -46,97 +67,21 @@ BASE_V06_ENV = {
     "SESLAB_VF_REST_AREA": "1.0",
     "SESLAB_VF_F0": "72.0",
     "SESLAB_VF_DAMP": "0.22",
-    "SESLAB_BIDIR_BREATH": "1",
-    "SESLAB_NASAL_TURB": "1",
 }
 
 
-class GDriveClient:
-    def __init__(self):
-        from google.oauth2.credentials import Credentials
-        from googleapiclient.discovery import build
-        creds = Credentials(
-            token=None,
-            refresh_token=os.environ["GDRIVE_REFRESH_TOKEN"].strip(),
-            token_uri="https://oauth2.googleapis.com/token",
-            client_id=os.environ["GDRIVE_CLIENT_ID"].strip(),
-            client_secret=os.environ["GDRIVE_CLIENT_SECRET"].strip(),
-            scopes=["https://www.googleapis.com/auth/drive"],
-        )
-        self.svc = build("drive", "v3", credentials=creds, cache_discovery=False)
-
-    def _find_folder(self, path_str: str, create: bool = False) -> str:
-        parent = "root"
-        for part in [p for p in path_str.strip("/").split("/") if p]:
-            q = (
-                f"name='{part}' and '{parent}' in parents "
-                "and mimeType='application/vnd.google-apps.folder' and trashed=false"
-            )
-            res = self.svc.files().list(q=q, fields="files(id,name)").execute().get("files", [])
-            if res:
-                parent = res[0]["id"]
-            elif create:
-                meta = {"name": part, "mimeType": "application/vnd.google-apps.folder", "parents": [parent]}
-                parent = self.svc.files().create(body=meta, fields="id").execute()["id"]
-            else:
-                raise FileNotFoundError(f"Drive klasoru bulunamadi: {path_str}")
-        return parent
-
-    def download_file(self, folder_path: str, filename: str, local_path: str):
-        from googleapiclient.http import MediaIoBaseDownload
-        fid_folder = self._find_folder(folder_path, create=False)
-        q = f"name='{filename}' and '{fid_folder}' in parents and trashed=false"
-        res = self.svc.files().list(q=q, fields="files(id,name)").execute().get("files", [])
-        if not res:
-            raise FileNotFoundError(f"Drive dosyasi yok: {folder_path}/{filename}")
-        req = self.svc.files().get_media(fileId=res[0]["id"])
-        os.makedirs(os.path.dirname(os.path.abspath(local_path)), exist_ok=True)
-        with open(local_path, "wb") as fh:
-            dl = MediaIoBaseDownload(fh, req, chunksize=50 * 1024 * 1024)
-            done = False
-            while not done:
-                _, done = dl.next_chunk()
-
-    def upload_file(self, local_path: str, folder_path: str, filename: str):
-        from googleapiclient.http import MediaFileUpload
-        fid_folder = self._find_folder(folder_path, create=True)
-        q = f"name='{filename}' and '{fid_folder}' in parents and trashed=false"
-        res = self.svc.files().list(q=q, fields="files(id,name)").execute().get("files", [])
-        media = MediaFileUpload(local_path, resumable=True)
-        if res:
-            self.svc.files().update(fileId=res[0]["id"], media_body=media).execute()
-        else:
-            meta = {"name": filename, "parents": [fid_folder]}
-            self.svc.files().create(body=meta, media_body=media, fields="id").execute()
-
-
-def align_rms(wav: np.ndarray, target_rms: float = 0.085) -> np.ndarray:
-    rms = float(np.sqrt(np.mean(wav.astype(np.float64) ** 2)) + 1e-9)
-    return np.clip(wav * (target_rms / rms), -0.98, 0.98).astype(np.float32)
-
-
-def write_wav_24k(path: str, wav: np.ndarray):
-    sf.write(path, np.clip(wav, -0.99, 0.99).astype(np.float32), SR, subtype="PCM_16")
-
-
-def compute_rms_db(wav: np.ndarray) -> float:
-    return round(float(20.0 * np.log10(np.sqrt(np.mean(wav.astype(np.float64) ** 2)) + 1e-12)), 2)
-
-
 def compute_ltas(wav: np.ndarray, sr: int = SR):
-    f, pxx = welch(wav.astype(np.float64), fs=sr, nperseg=2048, noverlap=1024)
-    pxx_db = 10.0 * np.log10(pxx + 1e-15)
-    bands = {}
-    for name, f0, f1 in [
-        ("0-300Hz", 0, 300),
-        ("0.3-1kHz", 300, 1000),
-        ("1-4kHz", 1000, 4000),
-        ("4-8kHz", 4000, 8000),
-        ("8-12kHz", 8000, 12000),
-    ]:
-        m = (f >= f0) & (f < f1)
-        bands[name] = round(float(10.0 * np.log10(np.mean(pxx[m]) + 1e-15)), 2) if np.any(m) else -120.0
-    return f, pxx_db, bands
+    freqs, psd = welch(wav.astype(np.float64), fs=sr, nperseg=2048, noverlap=1024)
+    psd_db = 10.0 * np.log10(psd + 1e-12)
+    band_db = {}
+    for name, f0, f1 in BANDS:
+        m = (freqs >= f0) & (freqs < f1)
+        band_db[name] = round(float(10.0 * np.log10(np.mean(psd[m]) + 1e-12)), 2) if np.any(m) else -120.0
+    return freqs, psd_db, band_db
+
+
+def compute_rms_db(x: np.ndarray) -> float:
+    return round(float(20.0 * np.log10(np.sqrt(np.mean(x.astype(np.float64) ** 2)) + 1e-12)), 2)
 
 
 def compute_band_db(wav: np.ndarray, f_lo: float, f_hi: float, sr: int = SR) -> float:
@@ -145,51 +90,21 @@ def compute_band_db(wav: np.ndarray, f_lo: float, f_hi: float, sr: int = SR) -> 
     return round(float(10.0 * np.log10(np.mean(pxx[m]) + 1e-15)), 2) if np.any(m) else -120.0
 
 
-def compute_spectral_centroid(wav: np.ndarray, sr: int = SR) -> float:
-    f, pxx = welch(wav.astype(np.float64), fs=sr, nperseg=min(2048, len(wav)), noverlap=min(1024, len(wav) // 2))
-    s = float(np.sum(pxx) + 1e-15)
-    return round(float(np.sum(f * pxx) / s), 1)
-
-
-def compute_buzz93_db(wav: np.ndarray, sr: int = SR) -> float:
-    f, pxx = welch(wav.astype(np.float64), fs=sr, nperseg=4096, noverlap=2048)
-    m_peak = (f >= 85.0) & (f <= 102.0)
-    m_base = ((f >= 55.0) & (f <= 78.0)) | ((f >= 110.0) & (f <= 135.0))
-    return float(10.0 * np.log10((np.max(pxx[m_peak]) + 1e-15) / (np.median(pxx[m_base]) + 1e-15)))
-
-
-def char_error_rate(ref: str, hyp: str) -> float:
-    r = re.sub(r"[\s\u3000、。,.!?！？「」『』・…ー\-]", "", ref or "")
-    h = re.sub(r"[\s\u3000、。,.!?！？「」『』・…ー\-]", "", hyp or "")
-    if not r:
+def compute_spectral_centroid(x: np.ndarray, sr: int = SR) -> float:
+    freqs, psd = welch(x.astype(np.float64), fs=sr, nperseg=1024, noverlap=512)
+    s = float(np.sum(psd))
+    if s < 1e-18:
         return 0.0
-    dp = list(range(len(h) + 1))
-    for i, rc in enumerate(r, 1):
-        ndp = [i] + [0] * len(h)
-        for j, hc in enumerate(h, 1):
-            ndp[j] = min(dp[j] + 1, ndp[j - 1] + 1, dp[j - 1] + (0 if rc == hc else 1))
-        dp = ndp
-    return dp[-1] / len(r)
+    return round(float(np.sum(freqs * psd) / s), 1)
 
 
-def load_bigvgan_v2(bigvgan_dir: str, device):
-    if bigvgan_dir not in sys.path:
-        sys.path.insert(0, bigvgan_dir)
-    import bigvgan
-    from meldataset import get_mel_spectrogram
-    bv = bigvgan.BigVGAN.from_pretrained("nvidia/bigvgan_v2_24khz_100band_256x", use_cuda_kernel=False).to(device)
-    bv.remove_weight_norm()
-    bv.eval()
-    return bv, bv.h, get_mel_spectrogram
-
-
-def compute_aligned_mel_l1(ref_wav: np.ndarray, test_wav: np.ndarray, get_mel_spec, h_bv, device) -> float:
-    n = min(len(ref_wav), len(test_wav))
+def compute_aligned_mel_l1(wav_a: np.ndarray, wav_b: np.ndarray, get_mel_spec, h_bv, device):
+    n = min(len(wav_a), len(wav_b))
     with torch.no_grad():
-        m1 = get_mel_spec(torch.from_numpy(ref_wav[:n]).float().unsqueeze(0), h_bv).to(device)
-        m2 = get_mel_spec(torch.from_numpy(test_wav[:n]).float().unsqueeze(0), h_bv).to(device)
-        t = min(m1.shape[-1], m2.shape[-1])
-        return round(float(torch.mean(torch.abs(m1[..., :t] - m2[..., :t])).item()), 4)
+        ma = get_mel_spec(torch.from_numpy(wav_a[:n].astype(np.float32)).unsqueeze(0).to(device), h_bv).squeeze(0)
+        mb = get_mel_spec(torch.from_numpy(wav_b[:n].astype(np.float32)).unsqueeze(0).to(device), h_bv).squeeze(0)
+        t = min(ma.shape[1], mb.shape[1])
+        return round(float(torch.mean(torch.abs(ma[:, :t] - mb[:, :t])).item()), 4)
 
 
 def make_tuned_speaker(src_speaker: str, dst_speaker: str, pf_len: float = 1.45, pf_vol: float = 0.75, allow_neg_pr: bool = True):
@@ -216,27 +131,6 @@ def parse_speaker_shape(speaker_path: str, shape_name: str) -> np.ndarray:
             if len(vals) == 19:
                 return np.array(vals, dtype=np.float32)
     raise ValueError(f"Speaker shape bulunamadi: {shape_name}")
-
-
-def synth_vtl_400hz(motor30: np.ndarray, speaker_path: str, work_dir: str, tag: str) -> np.ndarray:
-    import vocaltractlab as vtl
-    vtl.initialize(speaker_path)
-    vtl.reset()
-    n_frames = motor30.shape[0]
-    track_path = os.path.join(work_dir, f"trk_{tag}.txt")
-    with open(track_path, "w", encoding="utf-8") as f:
-        f.write("# Tract sequence file\n# Frame rate: 400.0 Hz\n")
-        f.write("glottis_model: Geometric glottis\n")
-        f.write(f"num_states: {n_frames}\n")
-        for i in range(n_frames):
-            g_str = " ".join(f"{float(v):.6f}" for v in motor30[i, :11])
-            t_str = " ".join(f"{float(v):.6f}" for v in motor30[i, 11:30])
-            f.write(f"glottis_params: {g_str}\n")
-            f.write(f"tract_params: {t_str}\n")
-    audio44, sr_vtl = vtl.tract_sequence_to_audio(track_path)
-    audio44 = np.asarray(audio44, dtype=np.float32)
-    wav24 = resample_poly(audio44, 80, 147).astype(np.float32)
-    return wav24
 
 
 def patch_seslab_vtl_v06(src_dir: str):
@@ -607,7 +501,7 @@ def patch_seslab_vtl_v06(src_dir: str):
     with open(gg_p, "r", encoding="utf-8") as f:
         gg = f.read()
     old_eps = "const double EPS = 0.0001;"
-    new_eps = "static double _seslab_eps = std::getenv(\"SESLAB_EPS\") ? std::atof(std::getenv(\"SESLAB_EPS\")) : 0.0001;\n  const double EPS = _seslab_eps;"
+    new_eps = "static double _seslab_eps = std::getenv(\"SESLAB_MUCOSAL_EPS\") ? std::atof(std::getenv(\"SESLAB_MUCOSAL_EPS\")) : 0.0001;\n  const double EPS = _seslab_eps;"
     if old_eps in gg:
         gg = "#include <cstdlib>\n" + gg.replace(old_eps, new_eps, 1)
     gg = gg.replace("controlParam[PRESSURE].min = 0.0;", "controlParam[PRESSURE].min = -15000.0;")
@@ -640,39 +534,30 @@ def patch_seslab_vtl_v06(src_dir: str):
 
 
 def make_growl_track(speaker_path: str) -> np.ndarray:
-    """3.0s dogal F0 yayli 'a' unlusu (VF L2 sert vs yumusak carpismayi net duymak icin)."""
     tract_a = parse_speaker_shape(speaker_path, "a")
     n = 1200  # 3.0s @ 400 Hz
     t = np.arange(n, dtype=np.float32) / SR_VTL_DEFAULT
     trk = np.zeros((n, 30), dtype=np.float32)
     trk[:, 11:30] = tract_a[None, :]
-    # Dogal F0: 195 -> 215 -> 180 Hz + hafif 5 Hz vibrato
     f0 = 195.0 + 20.0 * np.sin(np.pi * t / 3.0) - 10.0 * (t / 3.0) + 2.0 * np.sin(2.0 * np.pi * 5.2 * t)
     trk[:, 0] = f0
     pr = np.full(n, 8500.0, dtype=np.float32)
     pr[:40] *= np.linspace(0.0, 1.0, 40)
     pr[-60:] *= np.linspace(1.0, 0.0, 60)
     trk[:, 1] = pr
-    trk[:, 2] = 0.010  # XB
-    trk[:, 3] = 0.020  # XT
-    trk[:, 4] = 0.045  # CA
-    trk[:, 5] = 1.22   # PL
-    trk[:, 6] = 1.0    # RA
-    trk[:, 7] = 0.05   # DP
-    trk[:, 8] = 0.0    # PS
-    trk[:, 9] = 25.0   # FL
-    trk[:, 10] = -10.0 # AS
+    trk[:, 2] = 0.010
+    trk[:, 3] = 0.020
+    trk[:, 4] = 0.045
+    trk[:, 5] = 1.22
+    trk[:, 6] = 1.0
+    trk[:, 7] = 0.05
+    trk[:, 8] = 0.0
+    trk[:, 9] = 25.0
+    trk[:, 10] = -10.0
     return trk
 
 
 def make_4way_breath_track(speaker_path: str, mode: str) -> np.ndarray:
-    """
-    4.8s temiz nefes dizisi (dondurulmus unlu YOK!):
-      0.2-1.2s: Sakin Alis  (PR = -6000 dPa)
-      1.6-2.6s: Sakin Veris (PR = +6000 dPa, glottis ACIK!)
-      3.0-3.9s: Derin Alis  (PR = -9500 dPa)
-      3.9-4.7s: Derin Veris (PR = +8500 dPa, glottis ACIK!)
-    """
     n = 1920  # 4.8s @ 400 Hz
     trk = np.zeros((n, 30), dtype=np.float32)
     if mode == "oral":
@@ -690,15 +575,15 @@ def make_4way_breath_track(speaker_path: str, mode: str) -> np.ndarray:
 
     trk[:, 11:30] = tract[None, :]
     trk[:, 0] = 210.0
-    trk[:, 2] = 0.22   # XB tamamen acik
-    trk[:, 3] = 0.22   # XT tamamen acik
-    trk[:, 4] = 0.18   # CA tamamen acik
+    trk[:, 2] = 0.22
+    trk[:, 3] = 0.22
+    trk[:, 4] = 0.18
     trk[:, 5] = 1.22
-    trk[:, 6] = 0.0    # RA=0 (ses teli titresimi yok)
+    trk[:, 6] = 0.0
     trk[:, 7] = 0.0
     trk[:, 8] = 0.0
     trk[:, 9] = 0.0
-    trk[:, 10] = -1.0  # AS guclu nefes turbulansi
+    trk[:, 10] = -1.0
 
     def pulse(s_sec, e_sec, peak_pr):
         i0, i1 = int(s_sec * SR_VTL_DEFAULT), int(e_sec * SR_VTL_DEFAULT)
@@ -706,10 +591,10 @@ def make_4way_breath_track(speaker_path: str, mode: str) -> np.ndarray:
         w = 0.5 * (1.0 - np.cos(2.0 * np.pi * np.arange(L, dtype=np.float32) / L))
         trk[i0:i1, 1] = peak_pr * w
 
-    pulse(0.2, 1.2, -6000.0)   # Sakin alis
-    pulse(1.6, 2.6, +6000.0)   # Sakin veris
-    pulse(3.0, 3.9, -9500.0)   # Derin alis
-    pulse(3.9, 4.7, +8500.0)   # Derin veris
+    pulse(0.2, 1.2, -6000.0)
+    pulse(1.6, 2.6, +6000.0)
+    pulse(3.0, 3.9, -9500.0)
+    pulse(3.9, 4.7, +8500.0)
     return trk
 
 
@@ -826,7 +711,7 @@ def main():
     t_oral = os.path.join(args.work_dir, "track_oral_breath.npy")
     t_nasal = os.path.join(args.work_dir, "track_nasal_breath.npy")
 
-    # 1) Normal konusma referansi (ham RMS'i nefes olceklemesi icin al)
+    # 1) Normal konusma referansi
     run_render_job(args.work_dir, args.out_dir, pf_spk, t_noriko, "N1_speech_check", "", {"SESLAB_VF_GAP": "1.0"}, norm_rms=False)
     w_n1_raw = np.load(os.path.join(args.work_dir, "wav_N1_speech_check.npy"))
     speech_raw_rms = float(np.sqrt(np.mean(w_n1_raw.astype(np.float64) ** 2)) + 1e-12)
@@ -859,7 +744,6 @@ def main():
         }
 
     # 3) 4 Yonlu Agiz vs Burun Nefes (Alis + Veris)
-    # Ayni mutlak kazanc (konusmaya gore +12 dB dinleme kolayligi icin, ancak tum nefeslerde birebir ayni kazanc!)
     breath_gain = (0.085 / speech_raw_rms) * 2.5
     breath_jobs = [
         ("B1_oral_in_out",         "v06_B1_oral_in_out.wav",         t_oral,  {"SESLAB_VF_GAP": "1.0", "SESLAB_NASAL_TURB": "1"}),
@@ -888,7 +772,7 @@ def main():
             "exhale_centroid_hz": compute_spectral_centroid(s_ex_d, SR),
         }
 
-    # 4) Normal konusma regresyon kontrolu (Whisper CER + Mel L1 + Buzz93)
+    # 4) Normal konusma regresyon kontrolu
     device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
     st = np.load(state_p)
     real_wav = st["real_wav"]
@@ -922,7 +806,6 @@ def main():
     # 2x2 Grafik
     fig, axes = plt.subplots(2, 2, figsize=(15, 9.5), dpi=140)
 
-    # 1) VF Growl Spektrumu (0-10 kHz): Sert duvar cizirtisi vs Yumusak mukoza
     for tag, col, lbl in [
         ("G0_vf_old_hard", "#dc2626", "G0: Eski Sert Duvar (gap=0.08)"),
         ("G1_vf_soft_growl", "#2563eb", "G1: Yeni Yumusak Mukoza (gap=0.08)"),
@@ -937,7 +820,6 @@ def main():
     axes[0, 0].set_xlabel("Frekans (kHz)"); axes[0, 0].set_ylabel("dB/Hz")
     axes[0, 0].grid(alpha=0.25); axes[0, 0].legend(fontsize=8)
 
-    # 2) VF Growl Alt-Frekans (40-400 Hz)
     for tag, col, lbl in [
         ("G0_vf_old_hard", "#dc2626", "G0: Eski Sert"),
         ("G1_vf_soft_growl", "#2563eb", "G1: Yumusak Growl"),
@@ -951,7 +833,6 @@ def main():
     axes[0, 1].set_xlabel("Frekans (Hz)"); axes[0, 1].set_ylabel("dB/Hz")
     axes[0, 1].grid(alpha=0.25); axes[0, 1].legend(fontsize=8)
 
-    # 3) 4 Yonlu Agiz vs Burun Nefes Zarfi (RMS dB)
     t_ax = np.arange(len(breath_wavs["B1_oral_in_out"])) / float(SR)
     win = 480
     for tag, col, lbl in [
@@ -974,7 +855,6 @@ def main():
     axes[1, 0].set_xlabel("Zaman (sn)"); axes[1, 0].set_ylabel("RMS (dB)")
     axes[1, 0].grid(alpha=0.25); axes[1, 0].legend(fontsize=8, loc="lower right")
 
-    # 4) Agiz vs Burun Derin Nefes Spektrumu (0-12 kHz)
     for tag, col, ls, lbl in [
         ("B1_oral_in_out", "#2563eb", "-", "B1: Agiz Alis"),
         ("B1_oral_in_out", "#60a5fa", "--", "B1: Agiz Veris"),
