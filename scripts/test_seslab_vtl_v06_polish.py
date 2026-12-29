@@ -107,63 +107,55 @@ def compute_aligned_mel_l1(wav_a: np.ndarray, wav_b: np.ndarray, get_mel_spec, h
         return round(float(torch.mean(torch.abs(ma[:, :t] - mb[:, :t])).item()), 4)
 
 
-def make_tuned_speaker(src_speaker: str, dst_speaker: str, pf_len: float = 1.45, pf_vol: float = 0.75, allow_neg_pr: bool = True):
-    with open(src_speaker, "r", encoding="utf-8") as f:
+def make_tuned_speaker(orig_spk: str, out_spk: str, pf_len: float = 1.45, pf_vol: float = 0.75, allow_neg_pr: bool = True):
+    with open(orig_spk, "r", encoding="utf-8") as f:
         xml = f.read()
-    xml = re.sub(r'(<param name="piriform_fossa_length_cm" value=")[^"]+(")', rf'\g<1>{pf_len:.6f}\g<2>', xml)
-    xml = re.sub(r'(<param name="piriform_fossa_volume_cm3" value=")[^"]+(")', rf'\g<1>{pf_vol:.6f}\g<2>', xml)
+    xml_new, n = re.subn(
+        r'<piriform_fossa\s+length="[^"]+"\s+volume="[^"]+"\s*/>',
+        f'<piriform_fossa length="{pf_len:.4f}" volume="{pf_vol:.4f}" />',
+        xml, count=1,
+    )
+    assert n == 1, "<piriform_fossa> bulunamadi!"
     if allow_neg_pr:
-        xml = re.sub(
-            r'(<param index="1" name="PR"[^>]*min=")0\.000000(")',
+        xml_new, n_pr = re.subn(
+            r'(<param\s+index="1"\s+name="PR"[^>]*min=")0\.000000(")',
             r'\g<1>-15000.000000\g<2>',
-            xml,
+            xml_new,
         )
-    with open(dst_speaker, "w", encoding="utf-8") as f:
-        f.write(xml)
-
-
-def parse_speaker_shape(speaker_path: str, shape_name: str) -> np.ndarray:
-    tree = ET.parse(speaker_path)
-    root = tree.getroot()
-    for sh in root.findall(".//vocal_tract_model/shapes/shape"):
-        if sh.attrib.get("name") == shape_name:
-            vals = [float(p.attrib["value"]) for p in sh.findall("param")]
-            if len(vals) == 19:
-                return np.array(vals, dtype=np.float32)
-    raise ValueError(f"Speaker shape bulunamadi: {shape_name}")
+        assert n_pr >= 1, "Speaker XML PR min bulunamadi!"
+    with open(out_spk, "w", encoding="utf-8") as f:
+        f.write(xml_new)
 
 
 def patch_seslab_vtl_v06(src_dir: str):
-    backend_dir = os.path.join(src_dir, "vocaltractlab_cython", "VocalTractLabBackend")
+    """Kilitli 80/38 + VF L2 + PR<0 XML/C++ + Enerji Korunumlu Fiziksel transvelarCoupling (v2)."""
+    backend_dir = os.path.join(src_dir, "VocalTractLabBackend-dev")
 
-    # 1) Tube.h: 80/38 -> 152 kesit
+    # 1) Tube.h: 80/38
     tubeh_p = os.path.join(backend_dir, "include", "VocalTractLabBackend", "Tube.h")
     with open(tubeh_p, "r", encoding="utf-8") as f:
         th = f.read()
     for old, new in [
-        ("static const int NUM_PHARYNX_SECTIONS = 16;", "static const int NUM_PHARYNX_SECTIONS = 32;"),
-        ("static const int NUM_MOUTH_SECTIONS = 24;", "static const int NUM_MOUTH_SECTIONS = 48;"),
-        ("static const int NUM_NOSE_SECTIONS = 19;", "static const int NUM_NOSE_SECTIONS = 38;"),
-        ("static const int FOSSA_COUPLING_SECTION = FIRST_PHARYNX_SECTION + 3;", "static const int FOSSA_COUPLING_SECTION = FIRST_PHARYNX_SECTION + 7;"),
+        ("static const int NUM_PHARYNX_SECTIONS  = 16;", "static const int NUM_PHARYNX_SECTIONS  = 32;"),
+        ("static const int NUM_MOUTH_SECTIONS    = 24;", "static const int NUM_MOUTH_SECTIONS    = 48;"),
+        ("static const int NUM_NOSE_SECTIONS     = 19;", "static const int NUM_NOSE_SECTIONS     = 38;"),
+        ("static const int FOSSA_COUPLING_SECTION = 3;", "static const int FOSSA_COUPLING_SECTION = 7;"),
     ]:
-        assert old in th, f"Tube.h eksik: {old}"
+        assert old in th
         th = th.replace(old, new, 1)
     with open(tubeh_p, "w", encoding="utf-8") as f:
         f.write(th)
 
-    # 2) Tube.cpp
+    # 2) Tube.cpp: 38 burun kesiti
     tubec_p = os.path.join(backend_dir, "src", "VocalTractLabBackend", "Tube.cpp")
     with open(tubec_p, "r", encoding="utf-8") as f:
         tc = f.read()
-    old_sin = "const int Tube::SINUS_COUPLING_SECTION[NUM_SINUS_SECTIONS] =\n{\n  FIRST_NOSE_SECTION + 8,\n  FIRST_NOSE_SECTION + 9,\n  FIRST_NOSE_SECTION + 11,\n  FIRST_NOSE_SECTION + 12\n};"
-    new_sin = "const int Tube::SINUS_COUPLING_SECTION[NUM_SINUS_SECTIONS] =\n{\n  FIRST_NOSE_SECTION + 17,\n  FIRST_NOSE_SECTION + 19,\n  FIRST_NOSE_SECTION + 23,\n  FIRST_NOSE_SECTION + 25\n};"
-    assert old_sin in tc
-    tc = tc.replace(old_sin, new_sin, 1)
-    orig_nose_areas = [
-        3.0, 2.5, 2.2, 2.0, 1.8, 1.7, 1.6, 1.6, 1.5, 1.4,
-        1.4, 1.3, 1.2, 1.2, 1.1, 1.0, 0.9, 0.8, 0.7,
-    ]
-    interp_areas = np.interp(np.linspace(0, 18, 38), np.arange(19), orig_nose_areas)
+    tc = tc.replace("  8, 9, 11, 12 ", "  17, 19, 23, 25 ", 1)
+    orig_areas = np.array([
+        1.63, 2.07, 2.72, 3.59, 4.24, 3.26, 3.04, 3.04, 2.72, 2.5,
+        2.39, 2.39, 1.85, 0.76, 1.41, 1.74, 1.30, 1.74, 0.76,
+    ], dtype=np.float64)
+    interp_areas = np.interp(np.linspace(0.0, 18.0, 38), np.arange(19, dtype=np.float64), orig_areas)
     tc, n1 = re.subn(
         r"const double NOSE_LENGTH_CM\[NUM_NOSE_SECTIONS\]\s*=\s*\{[^}]+\};",
         f"const double NOSE_LENGTH_CM[NUM_NOSE_SECTIONS] = {{ {', '.join(['0.3']*38)} }};",
@@ -239,12 +231,12 @@ def patch_seslab_vtl_v06(src_dir: str):
         "  if (const char* _th = std::getenv(\"SESLAB_THETA\")) { THETA = std::atof(_th); THETA1 = 1.0 - THETA; }\n"
         "  if (const char* _nc = std::getenv(\"SESLAB_NOISE_CUTOFF\")) { NOISE_CUTOFF_FREQ = std::atof(_nc); }\n"
         "  seslabVfLevel = std::getenv(\"SESLAB_VF_LEVEL\") ? std::atoi(std::getenv(\"SESLAB_VF_LEVEL\")) : 0;\n"
-        "  seslabVfCollMode = std::getenv(\"SESLAB_VF_COLL_MODE\") ? std::atoi(std::getenv(\"SESLAB_VF_COLL_MODE\")) : 1;\n"
         "  seslabVfGap = std::getenv(\"SESLAB_VF_GAP\") ? std::atof(std::getenv(\"SESLAB_VF_GAP\")) : 1.0;\n"
         "  seslabVentArea = std::getenv(\"SESLAB_VENT_AREA\") ? std::atof(std::getenv(\"SESLAB_VENT_AREA\")) : 0.0;\n"
         "  seslabVfRestArea = std::getenv(\"SESLAB_VF_REST_AREA\") ? std::atof(std::getenv(\"SESLAB_VF_REST_AREA\")) : 1.0;\n"
-        "  seslabVfF0 = std::getenv(\"SESLAB_VF_F0\") ? std::atof(std::getenv(\"SESLAB_VF_F0\")) : 72.0;\n"
-        "  seslabVfDamp = std::getenv(\"SESLAB_VF_DAMP\") ? std::atof(std::getenv(\"SESLAB_VF_DAMP\")) : 0.22;\n"
+        "  seslabVfF0 = std::getenv(\"SESLAB_VF_F0\") ? std::atof(std::getenv(\"SESLAB_VF_F0\")) : 75.0;\n"
+        "  seslabVfDamp = std::getenv(\"SESLAB_VF_DAMP\") ? std::atof(std::getenv(\"SESLAB_VF_DAMP\")) : 0.18;\n"
+        "  seslabVfCollMode = std::getenv(\"SESLAB_VF_COLL_MODE\") ? std::atoi(std::getenv(\"SESLAB_VF_COLL_MODE\")) : 1;\n"
         "  seslabBidirBreath = (std::getenv(\"SESLAB_BIDIR_BREATH\") && std::atoi(std::getenv(\"SESLAB_BIDIR_BREATH\")) != 0);\n"
         "  seslabNasalTurb = (std::getenv(\"SESLAB_NASAL_TURB\") && std::atoi(std::getenv(\"SESLAB_NASAL_TURB\")) != 0);\n"
         "  seslabVfX = seslabVfRestArea / 2.4; seslabVfV = 0.0; seslabVfAeroFilt = 0.0;"
@@ -287,12 +279,8 @@ def patch_seslab_vtl_v06(src_dir: str):
         "        double _x_eff = 0.008 + 0.008 * ((_s_arg > 20.0) ? _s_arg : log(1.0 + exp(_s_arg)));\n"
         "        _vf_area = 2.4 * _x_eff;\n"
         "      }\n"
-        "      else\n"
-        "      {\n"
-        "        _vf_area = 2.4 * seslabVfX;\n"
-        "      }\n"
-        "      if (_vf_area < 0.015) _vf_area = 0.015;\n"
-        "      if (_vf_area > 2.5) _vf_area = 2.5;\n"
+        "      else { _vf_area = 2.4 * seslabVfX; }\n"
+        "      if (_vf_area < 0.015) _vf_area = 0.015; if (_vf_area > 2.5) _vf_area = 2.5;\n"
         "    }\n"
         "    tubeSection[iff0].area = _vf_area;\n"
         "    tubeSection[iff1].area = 0.5 * (_vf_area + _orig_ff1);\n"
@@ -304,7 +292,7 @@ def patch_seslab_vtl_v06(src_dir: str):
     assert old_st_end in tdsc
     tdsc = tdsc.replace(old_st_end, vf_settube_patch, 1)
 
-    # prepareTimeStep: VF L2 oscillator (mode 0: eski sert duvar, mode 1: yeni yumusak mukoza)
+    # prepareTimeStep: VF L2 oscillator
     anchor_prep = "  // Calculate the values D and E and the components L, R, W, C for"
     old_prep_loop = "  for (i=0; i < Tube::NUM_SECTIONS; i++)"
     idx_a = tdsc.index(anchor_prep)
@@ -379,7 +367,7 @@ def patch_seslab_vtl_v06(src_dir: str):
     assert old_g_exit in tdsc
     tdsc = tdsc.replace(old_g_exit, new_g_exit, 1)
 
-    # Kendinden olceklemeli transvelarCoupling v2
+    # Enerji korunumlu, cift yonlu, kapak-kapali duyarli fiziksel transvelarCoupling (seslabTvMode == 2)
     old_tv_block = (
         "  if (options.transvelarCoupling)\n"
         "  {\n"
@@ -407,6 +395,7 @@ def patch_seslab_vtl_v06(src_dir: str):
         "    double p2 = nSec->pressure;\n"
         "    double velumPortArea = tubeSection[Tube::FIRST_NOSE_SECTION].area;\n"
         "    double closedFactor = exp(-velumPortArea / 0.15);\n"
+        "    // Konusmacinin kendi velum geometrisi ve duvar empedansindan otomatik olcekleme\n"
         "    double geomArea = sqrt(fmax(0.25, mSec->area)) * 1.45;\n"
         "    double area_v = (seslabTvArea > 0.2) ? (seslabTvArea * (geomArea / 2.5)) : geomArea;\n"
         "    double massRatio = (mSec->wallMass > 0.05) ? (mSec->wallMass / Tube::STANDARD_WALL_MASS_CGS) : 1.0;\n"
@@ -424,9 +413,10 @@ def patch_seslab_vtl_v06(src_dir: str):
         "    seslabTvBidirFlow = u_new;\n"
         "  }"
     )
-    assert old_tv_block in tdsc
+    assert old_tv_block in tdsc, "TdsModel transvelar blogu bulunamadi!"
     tdsc = tdsc.replace(old_tv_block, new_tv_block, 1)
 
+    # Cift yonlu enerji korunumlu enjeksiyon (+burun, -agiz)
     old_tv_inj = (
         "    if (i == Tube::FIRST_NOSE_SECTION + 4) \n"
         "    { \n"
@@ -443,14 +433,14 @@ def patch_seslab_vtl_v06(src_dir: str):
         "      sourceAmp -= seslabTvBidirFlow;\n"
         "    }"
     )
-    assert old_tv_inj in tdsc
+    assert old_tv_inj in tdsc, "TdsModel transvelar enjeksiyon blogu bulunamadi!"
     tdsc = tdsc.replace(old_tv_inj, new_tv_inj, 1)
 
-    # VF constriction + Burun deligi (nasal valve) turbulans kaynagi
+    # VF constriction noise + bidir breath noise
     old_cons0_end = "  cons->articulator = Tube::VOCAL_FOLDS;"
     new_cons0_end = (
         "  cons->articulator = Tube::VOCAL_FOLDS;\n"
-        "  if ((seslabVfLevel >= 1) && (numConstrictions < MAX_CONSTRICTIONS) && (tubeSection[Tube::FIRST_PHARYNX_SECTION + 2].area < 0.45))\n"
+        "  if ((seslabVfLevel >= 1) && (tubeSection[Tube::FIRST_PHARYNX_SECTION + 2].area < 0.45))\n"
         "  {\n"
         "    Constriction *vfCons = &constriction[numConstrictions++];\n"
         "    resetConstriction(vfCons);\n"
@@ -496,32 +486,39 @@ def patch_seslab_vtl_v06(src_dir: str):
     with open(tdsc_p, "w", encoding="utf-8") as f:
         f.write(tdsc)
 
-    # 5) GeometricGlottis.cpp
+    # 5) GeometricGlottis.cpp: PR min -15000 + mucosal softplus
     gg_p = os.path.join(backend_dir, "src", "VocalTractLabBackend", "GeometricGlottis.cpp")
     with open(gg_p, "r", encoding="utf-8") as f:
         gg = f.read()
-    old_eps = "const double EPS = 0.0001;"
-    new_eps = "static double _seslab_eps = std::getenv(\"SESLAB_MUCOSAL_EPS\") ? std::atof(std::getenv(\"SESLAB_MUCOSAL_EPS\")) : 0.0001;\n  const double EPS = _seslab_eps;"
-    if old_eps in gg:
-        gg = "#include <cstdlib>\n" + gg.replace(old_eps, new_eps, 1)
-    gg = gg.replace("controlParam[PRESSURE].min = 0.0;", "controlParam[PRESSURE].min = -15000.0;")
+    gg = "#include <cstdlib>\n" + gg
+    gg = gg.replace('{ "PR", "Lung pressure", "dPa", 1.0, "dPa", 0.0, 20000.0, 8000.0, 0.0 },',
+                    '{ "PR", "Lung pressure", "dPa", 1.0, "dPa", -15000.0, 20000.0, 8000.0, 0.0 },', 1)
+    gg = gg.replace(
+        "      if (x < 0.0) { x = 0.0; }",
+        "      static double _seslab_eps = std::getenv(\"SESLAB_MUCOSAL_EPS\") ? std::atof(std::getenv(\"SESLAB_MUCOSAL_EPS\")) : 0.0;\n"
+        "      if (_seslab_eps > 0.0) { x = 0.5 * (x + sqrt(x * x + _seslab_eps * _seslab_eps)) - 0.5 * _seslab_eps; }\n"
+        "      if (x < 0.0) { x = 0.0; }",
+        1,
+    )
     with open(gg_p, "w", encoding="utf-8") as f:
         f.write(gg)
 
-    # 6) Glottis.cpp: readFromXml PR min koruma
+    # 6) Glottis.cpp: XML yuklendikten sonra bile PR.min <= -15000 korunsun!
     gl_p = os.path.join(backend_dir, "src", "VocalTractLabBackend", "Glottis.cpp")
     if os.path.isfile(gl_p):
         with open(gl_p, "r", encoding="utf-8") as f:
             gl = f.read()
-        idx_r = gl.find("bool Glottis::readFromXml")
-        if idx_r != -1:
-            idx_ret = gl.find("return true;", idx_r)
-            if idx_ret != -1:
-                gl = gl[:idx_ret] + "  if (controlParam.size() > PRESSURE && controlParam[PRESSURE].min > -15000.0) { controlParam[PRESSURE].min = -15000.0; }\n  " + gl[idx_ret:]
-                with open(gl_p, "w", encoding="utf-8") as f:
-                    f.write(gl)
+        if "controlParam[PRESSURE].min" not in gl and "readFromXml" in gl:
+            # readFromXml sonundaki 'return true;' oncesine ekle
+            idx_r = gl.find("bool Glottis::readFromXml")
+            if idx_r != -1:
+                idx_ret = gl.find("return true;", idx_r)
+                if idx_ret != -1:
+                    gl = gl[:idx_ret] + "  if (controlParam.size() > PRESSURE && controlParam[PRESSURE].min > -15000.0) { controlParam[PRESSURE].min = -15000.0; }\n  " + gl[idx_ret:]
+                    with open(gl_p, "w", encoding="utf-8") as f:
+                        f.write(gl)
 
-    # 7) VocalTractLabApi.pyx
+    # 7) VocalTractLabApi.pyx: NUM_SECTIONS 93 -> 152
     pyx_p = os.path.join(src_dir, "vocaltractlab_cython", "VocalTractLabApi.pyx")
     if os.path.isfile(pyx_p):
         with open(pyx_p, "r", encoding="utf-8") as f:
@@ -530,7 +527,18 @@ def patch_seslab_vtl_v06(src_dir: str):
         with open(pyx_p, "w", encoding="utf-8") as f:
             f.write(pyx)
 
-    print("[YAMA OK] Seslab-VTL v0.6 (VF L2 Yumusak Mukoza + Burun Deligi Turbulansi + Tum Kilitli Moduller) uygulandi.", flush=True)
+    print("[YAMA OK] Seslab-VTL v0.5 (80/38 + VF L2 + PR<0 XML/C++ + Fiziksel Bidir Transvelar v2) uygulandi.", flush=True)
+
+
+def parse_speaker_shape(speaker_path: str, shape_name: str) -> np.ndarray:
+    tree = ET.parse(speaker_path)
+    root = tree.getroot()
+    for sh in root.findall(".//vocal_tract_model/shapes/shape"):
+        if sh.attrib.get("name") == shape_name:
+            vals = [float(p.attrib["value"]) for p in sh.findall("param")]
+            if len(vals) == 19:
+                return np.array(vals, dtype=np.float32)
+    raise ValueError(f"Speaker shape bulunamadi: {shape_name}")
 
 
 def make_growl_track(speaker_path: str) -> np.ndarray:
