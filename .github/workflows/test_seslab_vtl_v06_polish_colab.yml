@@ -1,0 +1,122 @@
+name: Faz 5.6 — Seslab-VTL v0.6 VF Yumusak Mukoza + 4 Yonlu Agiz/Burun Nefes (Colab CLI T4)
+
+on:
+  workflow_dispatch: {}
+
+permissions:
+  contents: read
+
+concurrency:
+  group: seslab-vtl-v06-polish
+  cancel-in-progress: false
+
+jobs:
+  test-seslab-vtl-v06:
+    runs-on: ubuntu-latest
+    timeout-minutes: 35
+    env:
+      SESSION: seslab-vtl-v06-polish
+      GOOGLE_APPLICATION_CREDENTIALS: /tmp/colab_adc.json
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+
+      - name: 1. Direkt Colab CLI T4 Baslat ve Seslab-VTL v0.6 Cila Testini Calistir
+        env:
+          COLAB_REFRESH_TOKEN: ${{ secrets.COLAB_REFRESH_TOKEN }}
+          GITHUB_REPOSITORY: ${{ github.repository }}
+          GDRIVE_CLIENT_ID: ${{ secrets.GDRIVE_CLIENT_ID }}
+          GDRIVE_CLIENT_SECRET: ${{ secrets.GDRIVE_CLIENT_SECRET }}
+          GDRIVE_REFRESH_TOKEN: ${{ secrets.GDRIVE_REFRESH_TOKEN }}
+        run: |
+          pip install -q google-colab-cli
+          mkdir -p /tmp/vtl_v06_in
+
+          python3 - << 'PYEOF'
+          import json, os
+          creds = {
+              "GDRIVE_CLIENT_ID": os.environ["GDRIVE_CLIENT_ID"],
+              "GDRIVE_CLIENT_SECRET": os.environ["GDRIVE_CLIENT_SECRET"],
+              "GDRIVE_REFRESH_TOKEN": os.environ["GDRIVE_REFRESH_TOKEN"],
+          }
+          with open("/tmp/vtl_v06_in/gd_creds.json", "w") as f:
+              json.dump(creds, f)
+          os.chmod("/tmp/vtl_v06_in/gd_creds.json", 0o600)
+
+          adc = {
+              "type": "authorized_user",
+              "client_id": "764086051850-6qr4p6gpi6hn506pt8ejuq83di341hur.apps.googleusercontent.com",
+              "client_secret": "d-FL95Q19q7MQmFpd7hHD0Ty",
+              "refresh_token": os.environ["COLAB_REFRESH_TOKEN"].strip(),
+          }
+          with open("/tmp/colab_adc.json", "w") as f:
+              json.dump(adc, f)
+          os.chmod("/tmp/colab_adc.json", 0o600)
+          PYEOF
+
+          echo "=== BASLANGIC KREDI DURUMU ==="
+          colab --auth=adc usage || true
+
+          echo "=== DIREKT COLAB CLI T4 ACILIYOR ==="
+          colab --auth=adc new -s "$SESSION" --gpu T4
+
+          sleep 5
+          for ATT in 1 2 3; do
+            if colab --auth=adc upload -s "$SESSION" /tmp/vtl_v06_in/gd_creds.json /content/gd_creds.json; then
+              break
+            fi
+            sleep 5
+          done
+
+          cat << PYEOF > /tmp/run_vtl_v06.py
+          import json, os, subprocess, sys, time
+
+          t0 = time.time()
+          def run(cmd):
+              print(">>>", cmd, flush=True)
+              p = subprocess.Popen(cmd, shell=True, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, bufsize=1)
+              for line in p.stdout:
+                  sys.stdout.write(line)
+                  sys.stdout.flush()
+              rc = p.wait()
+              if rc != 0:
+                  raise RuntimeError(f"Hata ({rc}): {cmd}")
+
+          os.chdir("/content")
+          with open("/content/gd_creds.json") as cf:
+              for k, v in json.load(cf).items():
+                  os.environ[k] = v
+
+          run("rm -rf /content/Seslab /content/BigVGAN /content/vtl_v06 /content/vtl_v06_out")
+          run("git clone --depth 1 https://github.com/${GITHUB_REPOSITORY}.git /content/Seslab")
+          run("git clone --depth 1 https://github.com/NVIDIA/BigVGAN.git /content/BigVGAN")
+          run("pip install -q cython cmake transformers huggingface_hub soundfile librosa scipy matplotlib google-auth google-api-python-client")
+
+          base_args = (
+              "--work-dir /content/vtl_v06 "
+              "--out-dir /content/vtl_v06_out "
+              "--bigvgan-dir /content/BigVGAN "
+              "--speaker /content/Seslab/results/noriko_w02_r2_classic_opt.speaker"
+          )
+
+          run(f"python3 -u /content/Seslab/scripts/test_seslab_vtl_v06_polish.py --mode build {base_args}")
+          run(f"python3 -u /content/Seslab/scripts/test_seslab_vtl_v06_polish.py --mode eval_all {base_args}")
+
+          if os.path.isfile("/content/gd_creds.json"):
+              os.remove("/content/gd_creds.json")
+          print(f"COLAB_TOPLAM_SURE_SN: {time.time() - t0:.1f}", flush=True)
+          PYEOF
+
+          colab --auth=adc exec -s "$SESSION" --timeout 1800 -f /tmp/run_vtl_v06.py
+
+      - name: 2. Colab VM Kapat ve Kredi Bakiye Kontrolu
+        if: always()
+        run: |
+          if [ -f /tmp/colab_adc.json ]; then
+            echo "=== COLAB VM KAPATILIYOR ==="
+            colab --auth=adc stop -s "$SESSION" || true
+            echo "=== BITIS KREDI DURUMU ==="
+            colab --auth=adc usage || true
+          fi
