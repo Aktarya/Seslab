@@ -330,11 +330,11 @@ def patch_seslab_vtl_v06(src_dir: str):
         "      double _f_aero_raw = (0.5 * (tubeSection[iv1].pressure + tubeSection[iff1].pressure) - 0.5 * AMBIENT_DENSITY_CGS * _vel * _vel) * 0.42;\n"
         "      if (_f_aero_raw > 22000.0) _f_aero_raw = 22000.0; if (_f_aero_raw < -22000.0) _f_aero_raw = -22000.0;\n"
         "      seslabVfAeroFilt += 0.085 * (_f_aero_raw - seslabVfAeroFilt);\n"
-        "      double _m = 0.22, _omega = 2.0 * 3.141592653589793 * seslabVfF0;\n"
+        "      double _m = 0.17, _omega = 2.0 * 3.141592653589793 * seslabVfF0;\n"
         "      double _k = _m * _omega * _omega, _r = 2.0 * seslabVfDamp * _m * _omega;\n"
         "      double _f_rest = -_k * (seslabVfX - _x_target) - _r * seslabVfV;\n"
         "      double _pen = (0.025 > seslabVfX) ? (0.025 - seslabVfX) : 0.0;\n"
-        "      double _f_coll = (_pen > 0.0) ? (2.8 * _k * _pen * (1.0 + 45.0 * _pen) - ((seslabVfV < 0.0) ? 3.5 : 1.5) * _r * seslabVfV) : 0.0;\n"
+        "      double _f_coll = (_pen > 0.0) ? (2.6 * _k * _pen * (1.0 + 40.0 * _pen) - ((seslabVfV < 0.0) ? 2.8 : 1.2) * _r * seslabVfV) : 0.0;\n"
         "      seslabVfV += ((seslabVfAeroFilt + _f_rest + _f_coll) / _m) * timeStep;\n"
         "      seslabVfX += seslabVfV * timeStep;\n"
         "      if (seslabVfX < -0.06) { seslabVfX = -0.06; if (seslabVfV < 0.0) seslabVfV *= 0.2; }\n"
@@ -449,16 +449,6 @@ def patch_seslab_vtl_v06(src_dir: str):
         "    vfCons->narrowestSection = Tube::FIRST_PHARYNX_SECTION + 2;\n"
         "    vfCons->obstaclePos = tubeSection[Tube::FIRST_PHARYNX_SECTION + 4].pos;\n"
         "    vfCons->articulator = Tube::VOCAL_FOLDS;\n"
-        "  }\n"
-        "  if (seslabNasalTurb && (numConstrictions < MAX_CONSTRICTIONS) && (tubeSection[Tube::FIRST_NOSE_SECTION].area > 0.15))\n"
-        "  {\n"
-        "    Constriction *nCons = &constriction[numConstrictions++];\n"
-        "    resetConstriction(nCons);\n"
-        "    nCons->firstSection = Tube::LAST_NOSE_SECTION - 3;\n"
-        "    nCons->lastSection = Tube::LAST_NOSE_SECTION - 1;\n"
-        "    nCons->narrowestSection = Tube::LAST_NOSE_SECTION - 2;\n"
-        "    nCons->obstaclePos = tubeSection[Tube::LAST_NOSE_SECTION].pos;\n"
-        "    nCons->articulator = Tube::LOWER_LIP;\n"
         "  }"
     )
     assert old_cons0_end in tdsc
@@ -483,6 +473,36 @@ def patch_seslab_vtl_v06(src_dir: str):
     )
     assert old_fr in tdsc
     tdsc = tdsc.replace(old_fr, new_fr, 1)
+
+    old_tol = "  const int TOLERANCE = 5;"
+    new_tol = (
+        "  if (seslabNasalTurb && (tubeSection[Tube::FIRST_NOSE_SECTION].area > 0.15))\n"
+        "  {\n"
+        "    int nsIdx = Tube::LAST_NOSE_SECTION - 1;\n"
+        "    TubeSection *nSec = &tubeSection[nsIdx];\n"
+        "    double nFlow = 0.0;\n"
+        "    if (nSec->currentOut[0] != -1) { nFlow += branchCurrent[nSec->currentOut[0]].noiseMagnitude; }\n"
+        "    if (nSec->currentOut[1] != -1) { nFlow += branchCurrent[nSec->currentOut[1]].noiseMagnitude; }\n"
+        "    double absFlow = fabs(nFlow);\n"
+        "    if (absFlow > 40.0)\n"
+        "    {\n"
+        "      double effFlow = absFlow - 40.0;\n"
+        "      double nArea = fmax(0.25, nSec->area);\n"
+        "      double nVel = effFlow / nArea;\n"
+        "      double nAmp = 2.5e-6 * nVel * nVel * nVel * sqrt(nArea);\n"
+        "      if (nAmp > 8000.0) nAmp = 8000.0;\n"
+        "      tubeSection[nsIdx].dipoleSource.targetAmp1kHz = 0.5 * nAmp;\n"
+        "      tubeSection[nsIdx].dipoleSource.isFirstOrder = false;\n"
+        "      tubeSection[nsIdx].dipoleSource.cutoffFreq = 4500.0;\n"
+        "      tubeSection[Tube::LAST_NOSE_SECTION].dipoleSource.targetAmp1kHz = 0.5 * nAmp;\n"
+        "      tubeSection[Tube::LAST_NOSE_SECTION].dipoleSource.isFirstOrder = false;\n"
+        "      tubeSection[Tube::LAST_NOSE_SECTION].dipoleSource.cutoffFreq = 4500.0;\n"
+        "    }\n"
+        "  }\n"
+        + old_tol
+    )
+    assert old_tol in tdsc, "TOLERANCE blogu bulunamadi!"
+    tdsc = tdsc.replace(old_tol, new_tol, 1)
     with open(tdsc_p, "w", encoding="utf-8") as f:
         f.write(tdsc)
 
@@ -583,9 +603,9 @@ def make_4way_breath_track(speaker_path: str, mode: str) -> np.ndarray:
 
     trk[:, 11:30] = tract[None, :]
     trk[:, 0] = 210.0
-    trk[:, 2] = 0.22
-    trk[:, 3] = 0.22
-    trk[:, 4] = 0.18
+    trk[:, 2] = 0.13
+    trk[:, 3] = 0.13
+    trk[:, 4] = 0.08
     trk[:, 5] = 1.22
     trk[:, 6] = 0.0
     trk[:, 7] = 0.0
@@ -729,16 +749,16 @@ def main():
     # 2) VF Seviye 2 Growl A/B/C
     growl_jobs = [
         ("G0_vf_old_hard",   "v06_G0_vf_old_hard.wav",   {"SESLAB_VF_COLL_MODE": "0", "SESLAB_VF_GAP": "0.08", "SESLAB_VF_F0": "75.0", "SESLAB_VF_DAMP": "0.18"}),
-        ("G1_vf_soft_growl", "v06_G1_vf_soft_growl.wav", {"SESLAB_VF_COLL_MODE": "1", "SESLAB_VF_GAP": "0.08", "SESLAB_VF_F0": "72.0", "SESLAB_VF_DAMP": "0.22"}),
-        ("G2_vf_soft_rasp",  "v06_G2_vf_soft_rasp.wav",  {"SESLAB_VF_COLL_MODE": "1", "SESLAB_VF_GAP": "0.12", "SESLAB_VF_F0": "72.0", "SESLAB_VF_DAMP": "0.22"}),
+        ("G1_vf_soft_growl", "v06_G1_vf_soft_growl.wav", {"SESLAB_VF_COLL_MODE": "1", "SESLAB_VF_GAP": "0.08", "SESLAB_VF_F0": "72.0", "SESLAB_VF_DAMP": "0.18"}),
+        ("G2_vf_soft_rasp",  "v06_G2_vf_soft_rasp.wav",  {"SESLAB_VF_COLL_MODE": "1", "SESLAB_VF_GAP": "0.11", "SESLAB_VF_F0": "72.0", "SESLAB_VF_DAMP": "0.18"}),
     ]
     growl_stats = {}
     growl_wavs = {}
     for tag, fn, env_ov in growl_jobs:
-        run_render_job(args.work_dir, args.out_dir, pf_spk, t_growl, tag, fn, env_ov, norm_rms=True)
+        run_render_job(args.work_dir, args.out_dir, pf_spk, t_noriko, tag, fn, env_ov, norm_rms=True)
         w = np.load(os.path.join(args.work_dir, f"wav_{tag}.npy"))
         growl_wavs[tag] = w
-        mid = w[int(0.4 * SR):int(2.6 * SR)]
+        mid = w[int(0.5 * SR):max(int(2.5 * SR), len(w) - int(0.5 * SR))]
         sub_db = compute_band_db(mid, 50.0, 140.0, SR)
         f0_db = compute_band_db(mid, 160.0, 240.0, SR)
         hi_db = compute_band_db(mid, 3000.0, 10000.0, SR)
@@ -819,7 +839,7 @@ def main():
         ("G1_vf_soft_growl", "#2563eb", "G1: Yeni Yumusak Mukoza (gap=0.08)"),
         ("G2_vf_soft_rasp", "#16a34a", "G2: Yeni Yumusak Rasp (gap=0.12)"),
     ]:
-        mid = growl_wavs[tag][int(0.4 * SR):int(2.6 * SR)]
+        mid = growl_wavs[tag][int(0.5 * SR):max(int(2.5 * SR), len(growl_wavs[tag]) - int(0.5 * SR))]
         fr, pdb, _ = compute_ltas(mid, sr=SR)
         pdb_s = np.convolve(pdb, np.ones(7) / 7.0, mode="same")
         axes[0, 0].plot(fr / 1000.0, pdb_s, color=col, lw=1.8, label=lbl)
@@ -833,7 +853,7 @@ def main():
         ("G1_vf_soft_growl", "#2563eb", "G1: Yumusak Growl"),
         ("G2_vf_soft_rasp", "#16a34a", "G2: Yumusak Rasp"),
     ]:
-        mid = growl_wavs[tag][int(0.4 * SR):int(2.6 * SR)]
+        mid = growl_wavs[tag][int(0.5 * SR):max(int(2.5 * SR), len(growl_wavs[tag]) - int(0.5 * SR))]
         fr, pdb, _ = compute_ltas(mid, sr=SR)
         axes[0, 1].plot(fr, pdb, color=col, lw=1.8, label=lbl)
     axes[0, 1].axvspan(50, 140, color="#dbeafe", alpha=0.30, label="50-140 Hz Hirilti")
