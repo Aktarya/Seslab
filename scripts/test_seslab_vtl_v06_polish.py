@@ -398,9 +398,9 @@ def patch_seslab_vtl_v06(src_dir: str):
         "    // Konusmacinin kendi velum geometrisi ve duvar empedansindan otomatik olcekleme\n"
         "    double geomArea = sqrt(fmax(0.25, mSec->area)) * 1.45;\n"
         "    double area_v = (seslabTvArea > 0.2) ? (seslabTvArea * (geomArea / 2.5)) : geomArea;\n"
-        "    double massRatio = (mSec->wallMass > 0.05) ? (mSec->wallMass / Tube::STANDARD_WALL_MASS_CGS) : 1.0;\n"
-        "    double stiffRatio = (mSec->wallStiffness > 100.0) ? (mSec->wallStiffness / Tube::STANDARD_WALL_STIFFNESS_CGS) : 1.0;\n"
-        "    double resRatio = (mSec->wallResistance > 10.0) ? (mSec->wallResistance / Tube::STANDARD_WALL_RESISTANCE_CGS) : 1.0;\n"
+        "    double massRatio = (mSec->Mw > 0.05) ? (mSec->Mw / Tube::STANDARD_WALL_MASS_CGS) : 1.0;\n"
+        "    double stiffRatio = (mSec->Kw > 100.0) ? (mSec->Kw / Tube::STANDARD_WALL_STIFFNESS_CGS) : 1.0;\n"
+        "    double resRatio = (mSec->Bw > 10.0) ? (mSec->Bw / Tube::STANDARD_WALL_RESISTANCE_CGS) : 1.0;\n"
         "    double L_v = (seslabTvMass * massRatio) / fmax(0.4, area_v);\n"
         "    double omega_v = 2.0 * 3.141592653589793 * seslabTvF0 * sqrt(fmax(0.2, stiffRatio / fmax(0.2, massRatio)));\n"
         "    double invC_v = omega_v * omega_v * L_v;\n"
@@ -458,7 +458,7 @@ def patch_seslab_vtl_v06(src_dir: str):
         "    nCons->lastSection = Tube::LAST_NOSE_SECTION - 1;\n"
         "    nCons->narrowestSection = Tube::LAST_NOSE_SECTION - 2;\n"
         "    nCons->obstaclePos = tubeSection[Tube::LAST_NOSE_SECTION].pos;\n"
-        "    nCons->articulator = Tube::LIPS;\n"
+        "    nCons->articulator = Tube::LOWER_LIP;\n"
         "  }"
     )
     assert old_cons0_end in tdsc
@@ -527,7 +527,7 @@ def patch_seslab_vtl_v06(src_dir: str):
         with open(pyx_p, "w", encoding="utf-8") as f:
             f.write(pyx)
 
-    print("[YAMA OK] Seslab-VTL v0.5 (80/38 + VF L2 + PR<0 XML/C++ + Fiziksel Bidir Transvelar v2) uygulandi.", flush=True)
+    print("[YAMA OK] Seslab-VTL v0.6 (80/38 + VF L2 Yumusak Mukoza + PR<0 + Burun Deligi Turb + Auto-Scale Transvelar v2) uygulandi.", flush=True)
 
 
 def parse_speaker_shape(speaker_path: str, shape_name: str) -> np.ndarray:
