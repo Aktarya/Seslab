@@ -484,25 +484,37 @@ def patch_seslab_vtl_v06(src_dir: str):
         "    if (nSec->currentOut[0] != -1) { nFlow += branchCurrent[nSec->currentOut[0]].noiseMagnitude; }\n"
         "    if (nSec->currentOut[1] != -1) { nFlow += branchCurrent[nSec->currentOut[1]].noiseMagnitude; }\n"
         "    double absFlow = fabs(nFlow);\n"
-        "    if (absFlow > 40.0)\n"
+        "    if (absFlow > 25.0)\n"
         "    {\n"
-        "      double effFlow = absFlow - 40.0;\n"
+        "      double effFlow = absFlow - 25.0;\n"
         "      double nArea = fmax(0.25, nSec->area);\n"
         "      double nVel = effFlow / nArea;\n"
-        "      double nAmp = 2.5e-6 * nVel * nVel * nVel * sqrt(nArea);\n"
+        "      double nAmp = 1.2e-6 * nVel * nVel * nVel * sqrt(nArea);\n"
         "      if (nAmp > 8000.0) nAmp = 8000.0;\n"
         "      tubeSection[nsIdx].dipoleSource.targetAmp1kHz = 0.5 * nAmp;\n"
         "      tubeSection[nsIdx].dipoleSource.isFirstOrder = false;\n"
-        "      tubeSection[nsIdx].dipoleSource.cutoffFreq = 4500.0;\n"
+        "      tubeSection[nsIdx].dipoleSource.cutoffFreq = 4200.0;\n"
         "      tubeSection[Tube::LAST_NOSE_SECTION].dipoleSource.targetAmp1kHz = 0.5 * nAmp;\n"
         "      tubeSection[Tube::LAST_NOSE_SECTION].dipoleSource.isFirstOrder = false;\n"
-        "      tubeSection[Tube::LAST_NOSE_SECTION].dipoleSource.cutoffFreq = 4500.0;\n"
+        "      tubeSection[Tube::LAST_NOSE_SECTION].dipoleSource.cutoffFreq = 4200.0;\n"
         "    }\n"
         "  }\n"
         + old_tol
     )
     assert old_tol in tdsc, "TOLERANCE blogu bulunamadi!"
     tdsc = tdsc.replace(old_tol, new_tol, 1)
+
+    old_lns = "  calcNoiseSample(&lipsDipoleSource, MIN_DIPOLE_AMP);"
+    new_lns = (
+        "  calcNoiseSample(&lipsDipoleSource, MIN_DIPOLE_AMP);\n"
+        "  if (seslabNasalTurb)\n"
+        "  {\n"
+        "    calcNoiseSample(&tubeSection[Tube::LAST_NOSE_SECTION - 1].dipoleSource, MIN_DIPOLE_AMP);\n"
+        "    calcNoiseSample(&tubeSection[Tube::LAST_NOSE_SECTION].dipoleSource, MIN_DIPOLE_AMP);\n"
+        "  }"
+    )
+    assert old_lns in tdsc, "lipsDipoleSource calcNoiseSample bulunamadi!"
+    tdsc = tdsc.replace(old_lns, new_lns, 1)
     with open(tdsc_p, "w", encoding="utf-8") as f:
         f.write(tdsc)
 
@@ -589,9 +601,9 @@ def make_4way_breath_track(speaker_path: str, mode: str) -> np.ndarray:
     n = 1920  # 4.8s @ 400 Hz
     trk = np.zeros((n, 30), dtype=np.float32)
     if mode == "oral":
-        tract = parse_speaker_shape(speaker_path, "a")
-        tract[3] = -4.5  # JA genis acik
-        tract[5] = 1.10  # LD dudaklar acik
+        tract = parse_speaker_shape(speaker_path, "@")
+        tract[3] = -4.30 # JA dogal acik
+        tract[5] = 1.00  # LD dudaklar acik
         tract[7] = -0.10 # VO velum siki kapali
     elif mode == "nasal":
         tract = parse_speaker_shape(speaker_path, "@")
@@ -746,11 +758,9 @@ def main():
     w_n1 = align_rms(w_n1_raw, 0.085)
     write_wav_24k(os.path.join(args.out_dir, "v06_N1_speech_check.wav"), w_n1)
 
-    # 2) VF Seviye 2 Growl A/B/C
+    # 2) VF Seviye 2 Growl (sadece G1 hizli kontrol, hiz icin)
     growl_jobs = [
-        ("G0_vf_old_hard",   "v06_G0_vf_old_hard.wav",   {"SESLAB_VF_COLL_MODE": "0", "SESLAB_VF_GAP": "0.08", "SESLAB_VF_F0": "75.0", "SESLAB_VF_DAMP": "0.18"}),
         ("G1_vf_soft_growl", "v06_G1_vf_soft_growl.wav", {"SESLAB_VF_COLL_MODE": "1", "SESLAB_VF_GAP": "0.08", "SESLAB_VF_F0": "72.0", "SESLAB_VF_DAMP": "0.18"}),
-        ("G2_vf_soft_rasp",  "v06_G2_vf_soft_rasp.wav",  {"SESLAB_VF_COLL_MODE": "1", "SESLAB_VF_GAP": "0.11", "SESLAB_VF_F0": "72.0", "SESLAB_VF_DAMP": "0.18"}),
     ]
     growl_stats = {}
     growl_wavs = {}
@@ -835,9 +845,7 @@ def main():
     fig, axes = plt.subplots(2, 2, figsize=(15, 9.5), dpi=140)
 
     for tag, col, lbl in [
-        ("G0_vf_old_hard", "#dc2626", "G0: Eski Sert Duvar (gap=0.08)"),
-        ("G1_vf_soft_growl", "#2563eb", "G1: Yeni Yumusak Mukoza (gap=0.08)"),
-        ("G2_vf_soft_rasp", "#16a34a", "G2: Yeni Yumusak Rasp (gap=0.12)"),
+        ("G1_vf_soft_growl", "#2563eb", "G1: Yumusak Mukoza (gap=0.08)"),
     ]:
         mid = growl_wavs[tag][int(0.5 * SR):max(int(2.5 * SR), len(growl_wavs[tag]) - int(0.5 * SR))]
         fr, pdb, _ = compute_ltas(mid, sr=SR)
@@ -849,16 +857,15 @@ def main():
     axes[0, 0].grid(alpha=0.25); axes[0, 0].legend(fontsize=8)
 
     for tag, col, lbl in [
-        ("G0_vf_old_hard", "#dc2626", "G0: Eski Sert"),
-        ("G1_vf_soft_growl", "#2563eb", "G1: Yumusak Growl"),
-        ("G2_vf_soft_rasp", "#16a34a", "G2: Yumusak Rasp"),
+        ("B2_nasal_in_out_noturb", "#9ca3af", "B2: Burun (Turb. Kapali)"),
+        ("B3_nasal_in_out_turb", "#16a34a", "B3: Burun (Burun Deligi Dipol)"),
     ]:
-        mid = growl_wavs[tag][int(0.5 * SR):max(int(2.5 * SR), len(growl_wavs[tag]) - int(0.5 * SR))]
-        fr, pdb, _ = compute_ltas(mid, sr=SR)
-        axes[0, 1].plot(fr, pdb, color=col, lw=1.8, label=lbl)
-    axes[0, 1].axvspan(50, 140, color="#dbeafe", alpha=0.30, label="50-140 Hz Hirilti")
-    axes[0, 1].set_xlim(40, 400); axes[0, 1].set_title("VF Seviye 2 Alt-Harmonik Bandi (40-400 Hz)")
-    axes[0, 1].set_xlabel("Frekans (Hz)"); axes[0, 1].set_ylabel("dB/Hz")
+        seg = breath_wavs[tag][int(3.15 * SR):int(3.75 * SR)]
+        fr, pdb, _ = compute_ltas(seg, sr=SR)
+        pdb_s = np.convolve(pdb, np.ones(9) / 9.0, mode="same")
+        axes[0, 1].plot(fr / 1000.0, pdb_s, color=col, lw=1.8, label=lbl)
+    axes[0, 1].set_xlim(0, 12); axes[0, 1].set_title("Burun Deligi Dipol Etkisi: B2 vs B3 (Derin Alis)")
+    axes[0, 1].set_xlabel("Frekans (kHz)"); axes[0, 1].set_ylabel("dB/Hz")
     axes[0, 1].grid(alpha=0.25); axes[0, 1].legend(fontsize=8)
 
     t_ax = np.arange(len(breath_wavs["B1_oral_in_out"])) / float(SR)
